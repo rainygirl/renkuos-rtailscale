@@ -39,6 +39,12 @@ arm64 と x86_64 では、サービスは TUN インターフェースを使い�
 広告とこのマシンを exit node として提供する方法、他のデバイスを exit node
 として使う方法(`tailscale set --exit-node=<名前>`)もあります。
 
+または 1 行のコマンドでも入れられます。アーキテクチャに合うリポジトリを自動で選びます ([説明](https://github.com/rainygirl/renkuos-rappmarket/blob/main/README.ja.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- renkuos_rtailscale
+```
+
 ## サインイン
 
 Deskbar -> Applications から **R Tailscale** を開き、**Sign in** を押します。

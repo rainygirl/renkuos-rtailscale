@@ -38,6 +38,12 @@ tailnet에 바로 접속하고 MagicDNS 이름이 시스템 전체에서 풀리�
 이 기기를 exit node로 제공하는 방법, 다른 기기를 exit node로 쓰는 방법
 (`tailscale set --exit-node=<이름>`)도 있습니다.
 
+또는 명령 한 줄로 설치할 수도 있습니다. 아키텍처에 맞는 저장소를 알아서 고릅니다([설명](https://github.com/rainygirl/renkuos-rappmarket/blob/main/README.ko.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- renkuos_rtailscale
+```
+
 ## 로그인
 
 Deskbar -> 응용 프로그램에서 **R Tailscale**을 열고 **로그인**을 누릅니다.

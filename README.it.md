@@ -40,6 +40,12 @@ Lì si trovano anche il server Tailscale SSH (`tailscale up --ssh`), come
 annunciare subnet route e offrire questa macchina come exit node, e come usare
 un altro dispositivo come exit node (`tailscale set --exit-node=<nome>`).
 
+Oppure con un solo comando, che sceglie da sé il repository per l'architettura ([come funziona](https://github.com/rainygirl/renkuos-rappmarket/blob/main/README.it.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- renkuos_rtailscale
+```
+
 ## Accesso
 
 Apri **R Tailscale** da Deskbar -> Applications e premi **Sign in**. Mostra il

@@ -83,6 +83,7 @@ done
 stage=$here/dist/.stage-$arch
 rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/apps" "$stage/data/launch" "$stage/data/user_launch" \
+	"$stage/boot/post-install" \
 	"$stage/data/deskbar/menu/Applications" \
 	"$stage/documentation/packages/$name"
 
@@ -124,6 +125,9 @@ fi
 
 ln -s ../../../../apps/RTailscale "$stage/data/deskbar/menu/Applications/R Tailscale"
 cp "$here/packaging/tailscale.launch" "$stage/data/launch/tailscale"
+# Starts the service right after installing; the launch job alone would only
+# run it from the next boot on.
+install -m 0755 "$here/packaging/post-install.sh" "$stage/boot/post-install/rtailscale.sh"
 cp "$here/packaging/rtailscale-tray.launch" "$stage/data/user_launch/rtailscale-tray"
 cp "$here"/README*.md "$here/LICENSE" "$stage/documentation/packages/$name/"
 chmod 0644 "$stage/data/launch/tailscale" "$stage/data/user_launch/rtailscale-tray" \
@@ -165,6 +169,9 @@ $extra_provides
 }
 requires {
 	$requires
+}
+post-install-scripts {
+	"boot/post-install/rtailscale.sh"
 }
 INFO
 

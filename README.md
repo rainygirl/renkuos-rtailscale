@@ -24,8 +24,9 @@ network kit was built without TLS (RenkuOS arm64 images have it); use
 
 The package installs `tailscale`, `tailscaled`, R Tailscale (in Deskbar ->
 Applications), a Tailscale icon in the Deskbar tray, and a launch job that
-starts the service at login. Right after installing, before the next login,
-R Tailscale (or the tray icon's **Start service**) starts the service itself.
+starts the service at login. Installing also starts the service and puts the
+icon into the tray right away, without a reboot; R Tailscale starts the
+service as well if it finds it not running.
 
 The service is kept running: if the daemon stops it is started again, with
 growing waits while it keeps failing (one notification after five quick
@@ -35,10 +36,12 @@ reconnects it. A node you disconnected stays disconnected.
 
 ## Tray icon
 
-The icon next to the clock shows the state in its color: green connected,
-amber connecting, red logged out (sign-in needed), gray stopped. Its tooltip
-shows this device's tailnet IP, its name and the tailnet. Click it for
-**Connect**/**Disconnect**, **Copy IP**, **Open admin console**, and R
+The icon next to the clock is a dark tile of three-by-three dots with a badge
+for the state: green connected, blue connecting, amber sign-in needed, red
+with a bar the service is not running (the dots go dark). A disconnected
+node is a gray tile without a badge. Its tooltip shows this device's tailnet
+IP, its name and the tailnet. Click it for **Connect**/**Disconnect**,
+**Sign in** (opens the sign-in page), **Copy IP**, **Open admin console**, and R
 Tailscale. **Remove from Deskbar** takes it away for good; run
 `RTailscaleTray` (in `/boot/system/apps`) to put it back.
 

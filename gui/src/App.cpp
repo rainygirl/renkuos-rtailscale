@@ -235,6 +235,11 @@ private:
 	Status fStatus;
 	std::string fPeerKey;   // what the list currently shows
 	bool fOpenLinkWhenReady;
+	// The service is started once by itself when the window first finds it
+	// not running (right after installing, before the next boot); until a
+	// status shows it answering, that is "starting", not "not running".
+	bool fAutoStarted;
+	bigtime_t fStartedServiceAt;
 	sem_id fWake;           // released to make the poller run now
 	thread_id fPoller;
 };
@@ -256,7 +261,9 @@ MainWindow::MainWindow()
 	:
 	BWindow(BRect(0, 0, 10, 10), "R Tailscale", B_TITLED_WINDOW,
 		B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_QUIT_ON_WINDOW_CLOSE),
-	fOpenLinkWhenReady(false)
+	fOpenLinkWhenReady(false),
+	fAutoStarted(false),
+	fStartedServiceAt(0)
 {
 	float em = be_plain_font->Size();
 
@@ -499,6 +506,7 @@ MainWindow::_Primary()
 				T("OK"), NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go(NULL);
 		}
 		fPrimary->SetEnabled(false); // until the next status says otherwise
+		fStartedServiceAt = system_time();
 		return;
 	}
 	if (fStatus.backend == "NeedsLogin") {
@@ -519,12 +527,29 @@ MainWindow::_Apply(const Status& status)
 	bool linkAppeared = fStatus.authUrl.empty() && !status.authUrl.empty();
 	fStatus = status;
 
+	// First run: start the service rather than show it stopped. The script
+	// leaves at once when another copy or a daemon is already there.
+	if (!status.reachable && !fAutoStarted) {
+		fAutoStarted = true;
+		if (localapi::StartService())
+			fStartedServiceAt = system_time();
+	}
+	if (status.reachable)
+		fStartedServiceAt = 0;
+	bool serviceStarting = !status.reachable && fStartedServiceAt > 0
+		&& system_time() - fStartedServiceAt < 20000000;
+
 	const char* state = T("Starting…");
 	const char* primary = T("Connect");
 	rgb_color color = kGray;
 	bool primaryEnabled = true;
 
-	if (!status.reachable) {
+	const char* hint = NULL;
+	if (serviceStarting) {
+		state = T("Starting the Tailscale service…");
+		primary = T("Start service");
+		primaryEnabled = false;
+	} else if (!status.reachable) {
 		state = T("Tailscale service is not running");
 		primary = T("Start service");
 		color = kRed;
@@ -540,6 +565,7 @@ MainWindow::_Apply(const Status& status)
 		state = T("Sign-in required");
 		primary = T("Sign in…");
 		color = kAmber;
+		hint = T("This device is not in a tailnet yet. Sign in to add it.");
 	} else if (status.backend == "NeedsMachineAuth") {
 		state = T("Waiting for approval");
 		color = kAmber;
@@ -554,6 +580,8 @@ MainWindow::_Apply(const Status& status)
 	fState->SetText(state);
 	fPrimary->SetLabel(primary);
 	fPrimary->SetEnabled(primaryEnabled);
+	if (primaryEnabled && !fPrimary->IsDefault())
+		fPrimary->MakeDefault(true);
 
 	BString detail;
 	for (const std::string* part : { &status.selfName, &status.selfIp, &status.tailnet }) {
@@ -563,6 +591,8 @@ MainWindow::_Apply(const Status& status)
 			detail << "  ·  ";
 		detail << part->c_str();
 	}
+	if (hint != NULL)
+		detail = hint; // the machine's own name says little before a sign-in
 	fDetail->SetText(detail.Length() > 0 ? detail.String() : " ");
 
 	bool showHealth = !status.health.empty();

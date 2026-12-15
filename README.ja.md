@@ -24,8 +24,8 @@ Tailscale を RenkuOS(Haiku)に移植した非公式ポートです。`tailscale
 
 パッケージは `tailscale`、`tailscaled`、R Tailscale(Deskbar -> Applications)、
 Deskbar トレイの Tailscale アイコン、ログイン時にサービスを起動する launch
-ジョブをインストールします。インストール直後、次のログインまでは
-R Tailscale(またはトレイアイコンの **Start service**)がサービスを起動します。
+ジョブをインストールします。インストールすると再起動なしでサービスが起動し、
+トレイにアイコンが入ります。R Tailscale もサービスが動いていなければ起動します。
 
 サービスは動き続けるように見守られます。デーモンが止まると再び起動し、
 失敗が続く間は待ち時間を少しずつ延ばします(続けて 5 回すぐに失敗すると
@@ -35,10 +35,12 @@ R Tailscale(またはトレイアイコンの **Start service**)がサービス�
 
 ## トレイアイコン
 
-時計の隣のアイコンは色で状態を示します。緑は接続済み、黄色は接続中、
-赤はログアウト(サインインが必要)、灰色は停止です。ツールチップには
-このデバイスの tailnet IP、名前、tailnet が表示されます。クリックすると
-**Connect**/**Disconnect**、**Copy IP**、**Open admin console**、R Tailscale
+時計の隣のアイコンは 3x3 の点の暗いタイルで、角のバッジが状態を示します。
+緑は接続済み、青は接続中、オレンジはサインインが必要、横線入りの赤は
+サービスが動いていない(点も暗くなる)状態です。切断したノードはバッジのない
+灰色のタイルです。ツールチップにはこのデバイスの tailnet IP、名前、tailnet が
+表示されます。クリックすると **Connect**/**Disconnect**、**Sign in**
+(サインインページを開く)、**Copy IP**、**Open admin console**、R Tailscale
 を開く項目があります。**Remove from Deskbar** で取り除くと、それ以降は
 表示されません。元に戻すには `/boot/system/apps` の `RTailscaleTray` を
 実行してください。

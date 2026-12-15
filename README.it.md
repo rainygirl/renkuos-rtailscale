@@ -24,9 +24,9 @@ usa `http://` invece di `https://` nell'indirizzo.
 
 Il pacchetto installa `tailscale`, `tailscaled`, R Tailscale (in Deskbar ->
 Applications), un'icona di Tailscale nel vassoio della Deskbar e un job di
-launch che avvia il servizio all'accesso. Subito dopo l'installazione, prima
-dell'accesso successivo, è R Tailscale (o **Start service** nell'icona del
-vassoio) ad avviare il servizio.
+launch che avvia il servizio all'accesso. L'installazione avvia subito il
+servizio e mette l'icona nel vassoio, senza riavviare; anche R Tailscale
+avvia il servizio se lo trova fermo.
 
 Il servizio viene tenuto in funzione: se il demone si ferma viene riavviato,
 con attese sempre più lunghe finché continua a fallire (una notifica dopo
@@ -37,11 +37,13 @@ disconnesso.
 
 ## Icona nel vassoio
 
-L'icona accanto all'orologio mostra lo stato con il suo colore: verde
-connesso, ambra in connessione, rosso disconnesso dall'account (serve
-l'accesso), grigio fermo. Il suggerimento mostra l'IP di questo dispositivo
-nella tailnet, il suo nome e la tailnet. Un clic apre **Connect**/
-**Disconnect**, **Copy IP**, **Open admin console** e R Tailscale. **Remove
+L'icona accanto all'orologio è un riquadro scuro di tre per tre punti con un
+distintivo per lo stato: verde connesso, blu in connessione, ambra serve
+l'accesso, rosso con una barra il servizio non è in esecuzione (i punti si
+scuriscono). Un nodo disconnesso è un riquadro grigio senza distintivo. Il
+suggerimento mostra l'IP di questo dispositivo nella tailnet, il suo nome e
+la tailnet. Un clic apre **Connect**/**Disconnect**, **Sign in** (apre la
+pagina di accesso), **Copy IP**, **Open admin console** e R Tailscale. **Remove
 from Deskbar** la toglie per sempre; per rimetterla esegui `RTailscaleTray`
 (in `/boot/system/apps`).
 

@@ -1,10 +1,13 @@
 // R Tailscale tray: the Tailscale state in the Deskbar tray, next to the clock.
 //
-// A small icon - Tailscale's three-by-three dots - in the color of the state:
-// green connected, amber connecting, red logged out (sign-in needed), gray
-// stopped. Its tooltip has the state, this device's tailnet IP, its name and
-// the tailnet; clicking it opens a menu: connect or disconnect, copy the IP,
-// open the admin console, open R Tailscale, start the service.
+// A small dark tile with three-by-three dots, the middle row and the dot
+// below it lit, and a badge in its corner for the state: green connected,
+// blue connecting, amber sign-in needed, red the service is not running (the
+// dots go dark too); a disconnected node is a gray tile with dark dots and no
+// badge. It is drawn on whole pixels for the Deskbar's 16 px. Its tooltip has
+// the state, this device's tailnet IP, its name and the tailnet; clicking it
+// opens a menu: connect or disconnect, sign in (opens the sign-in page), copy
+// the IP, open the admin console, open R Tailscale, start the service.
 //
 // Like the other R tray items (rtemperature, rweather), this one executable is
 // both the program that puts the item into the tray and the Deskbar add-on
@@ -29,6 +32,7 @@
 // then says "off". Running RTailscaleTray by hand puts it back.
 
 #include <Application.h>
+#include <Bitmap.h>
 #include <Clipboard.h>
 #include <Deskbar.h>
 #include <Entry.h>
@@ -47,6 +51,7 @@
 #include <image.h>
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +79,7 @@ enum {
 	kMsgAdmin = 'tsad',
 	kMsgOpenApp = 'tsap',
 	kMsgStartService = 'tssv',
+	kMsgSignIn = 'tssi',
 	kMsgRemove = 'tsrm'
 };
 
@@ -81,10 +87,16 @@ enum {
 	kStateStopped = 0,     // the service is not running, or disconnected
 	kStateConnecting = 1,
 	kStateConnected = 2,
-	kStateLoggedOut = 3
+	kStateLoggedOut = 3,
+	kStateNoService = 4    // tailscaled does not answer
 };
 
-enum { kActionNone = 0, kActionConnect = 1, kActionDisconnect = 2 };
+enum {
+	kActionNone = 0,
+	kActionConnect = 1,
+	kActionDisconnect = 2,
+	kActionSignIn = 3
+};
 
 
 // #pragma mark - strings (English and Korean, as R Tailscale)
@@ -100,8 +112,11 @@ static const Translation kTranslations[] = {
 	{ "Connecting…", "연결 중…" },
 	{ "Stopped", "중지됨" },
 	{ "Disconnected", "연결 끊김" },
-	{ "Logged out", "로그아웃됨" },
+	{ "Sign-in required", "로그인 필요" },
 	{ "Service not running", "서비스가 실행 중이 아님" },
+	{ "Starting…", "시작하는 중…" },
+	{ "Click to sign in", "클릭해서 로그인하세요" },
+	{ "Click to start the service", "클릭해서 서비스를 시작하세요" },
 	{ "Connect", "연결" },
 	{ "Disconnect", "연결 끊기" },
 	{ "Copy IP", "IP 복사" },
@@ -463,13 +478,14 @@ struct TailscaleState {
 	BString ip;
 	BString name;
 	BString tailnet;
+	BString authUrl;
 
 	TailscaleState() : reachable(false) {}
 
 	int Kind() const
 	{
 		if (!reachable)
-			return kStateStopped;
+			return kStateNoService;
 		if (backend == "Running")
 			return kStateConnected;
 		if (backend == "NeedsLogin" || backend == "NeedsMachineAuth")
@@ -486,7 +502,7 @@ struct TailscaleState {
 		switch (Kind()) {
 			case kStateConnected: return T("Connected");
 			case kStateConnecting: return T("Connecting…");
-			case kStateLoggedOut: return T("Logged out");
+			case kStateLoggedOut: return T("Sign-in required");
 			default: return T("Disconnected");
 		}
 	}
@@ -504,6 +520,7 @@ FetchState()
 	state.backend = StringAt(json, "BackendState");
 	state.ip = StringAt(json, "TailscaleIPs");
 	state.tailnet = StringAt(json, "CurrentTailnet", "Name");
+	state.authUrl = StringAt(json, "AuthURL");
 	// The MagicDNS name is the one the tailnet uses; HostName is what the
 	// machine calls itself.
 	BString dns = StringAt(json, "Self", "DNSName");
@@ -534,6 +551,7 @@ AddToMessage(BMessage* message, const TailscaleState& state)
 	message->AddString("ip", state.ip);
 	message->AddString("name", state.name);
 	message->AddString("tailnet", state.tailnet);
+	message->AddString("authUrl", state.authUrl);
 }
 
 
@@ -546,6 +564,7 @@ FromMessage(const BMessage* message)
 	state.ip = message->GetString("ip", "");
 	state.name = message->GetString("name", "");
 	state.tailnet = message->GetString("tailnet", "");
+	state.authUrl = message->GetString("authUrl", "");
 	return state;
 }
 
@@ -573,6 +592,12 @@ PollThread(void* data)
 			SetWantRunning(true);
 		else if (action == kActionDisconnect)
 			SetWantRunning(false);
+		else if (action == kActionSignIn) {
+			// The daemon makes the sign-in link a moment later; the view
+			// opens it once a state carries it.
+			BString response;
+			Request("POST", "/localapi/v0/login-interactive", NULL, &response);
+		}
 
 		TailscaleState state = FetchState();
 		if (poller->quit)
@@ -587,6 +612,14 @@ PollThread(void* data)
 			break; // the semaphore is gone: the view is going away
 	}
 	return 0;
+}
+
+
+static void
+OpenUrl(const char* url)
+{
+	const char* arguments[] = { url };
+	be_roster->Launch("application/x-vnd.Be.URL.https", 1, arguments);
 }
 
 
@@ -613,9 +646,11 @@ private:
 			void			_Apply(const TailscaleState& state);
 			void			_Wake(int32 action);
 			void			_StartService();
+			void			_SignIn();
 
 			TailscaleState	fState;
 			bool			fHaveState;
+			bool			fOpenAuthUrl;
 			Poller*			fPoller;
 			thread_id		fThread;
 };
@@ -646,6 +681,7 @@ void
 TrayView::_Init()
 {
 	fHaveState = false;
+	fOpenAuthUrl = false;
 	fPoller = NULL;
 	fThread = -1;
 	SetViewColor(B_TRANSPARENT_COLOR);
@@ -681,7 +717,7 @@ TrayView::AttachedToWindow()
 		SetLowColor(Parent()->ViewColor());
 	else
 		SetLowColor(ui_color(B_MENU_BACKGROUND_COLOR));
-	SetToolTip(T("Service not running"));
+	SetToolTip(BString("Tailscale: ").Append(T("Starting…")).String());
 
 	fPoller = new Poller;
 	fPoller->target = BMessenger(this);
@@ -731,8 +767,16 @@ TrayView::_Apply(const TailscaleState& state)
 		|| state.reachable != fState.reachable || state.ip != fState.ip
 		|| state.name != fState.name || state.tailnet != fState.tailnet
 		|| state.backend != fState.backend;
+	bool urlAppeared = state.authUrl.Length() > 0 && state.authUrl != fState.authUrl;
 	fState = state;
 	fHaveState = true;
+	if (fOpenAuthUrl && state.authUrl.Length() > 0
+		&& (urlAppeared || state.Kind() == kStateLoggedOut)) {
+		fOpenAuthUrl = false;
+		OpenUrl(state.authUrl.String());
+	}
+	if (state.Kind() == kStateConnected)
+		fOpenAuthUrl = false;
 	if (!changed)
 		return;
 
@@ -748,44 +792,164 @@ TrayView::_Apply(const TailscaleState& state)
 	}
 	if (where.Length() > 0)
 		tip << "\n" << where;
+	if (state.Kind() == kStateLoggedOut)
+		tip << "\n" << T("Click to sign in");
+	else if (state.Kind() == kStateNoService)
+		tip << "\n" << T("Click to start the service");
 	SetToolTip(tip.String());
 	Invalidate();
+}
+
+
+// #pragma mark - the icon
+
+
+// How much of the pixel centred at (x, y) a disc covers, with one pixel of
+// soft edge: whole-pixel grey antialiasing of our own, so the item looks the
+// same however the app_server antialiases (subpixel shapes fringe in colour).
+static float
+DiscCoverage(float x, float y, float centerX, float centerY, float radius)
+{
+	float dx = x - centerX;
+	float dy = y - centerY;
+	float coverage = radius + 0.5f - sqrtf(dx * dx + dy * dy);
+	return coverage < 0 ? 0 : coverage > 1 ? 1 : coverage;
+}
+
+
+static float
+RoundRectCoverage(float x, float y, float size, float radius)
+{
+	float half = size / 2;
+	float qx = fabsf(x - half) - (half - radius);
+	float qy = fabsf(y - half) - (half - radius);
+	float ox = qx > 0 ? qx : 0;
+	float oy = qy > 0 ? qy : 0;
+	float inside = qx > qy ? qx : qy;
+	if (inside > 0)
+		inside = 0;
+	float distance = sqrtf(ox * ox + oy * oy) + inside - radius;
+	float coverage = 0.5f - distance;
+	return coverage < 0 ? 0 : coverage > 1 ? 1 : coverage;
+}
+
+
+static rgb_color
+Blend(rgb_color under, rgb_color over, float coverage)
+{
+	rgb_color color;
+	color.red = (uint8)(under.red + (over.red - under.red) * coverage + 0.5f);
+	color.green = (uint8)(under.green + (over.green - under.green) * coverage + 0.5f);
+	color.blue = (uint8)(under.blue + (over.blue - under.blue) * coverage + 0.5f);
+	color.alpha = 255;
+	return color;
+}
+
+
+// The item's picture, size x size pixels, on the background color: a dark
+// tile with three rows of three dots, the middle row and the dot below its
+// middle lit, and a badge in the bottom right corner for the state.
+static BBitmap*
+RenderIcon(int size, int kind, rgb_color background)
+{
+	BBitmap* bitmap = new BBitmap(BRect(0, 0, size - 1, size - 1), B_RGB32);
+	if (bitmap->InitCheck() != B_OK) {
+		delete bitmap;
+		return NULL;
+	}
+
+	bool lit = kind == kStateConnected || kind == kStateConnecting
+		|| kind == kStateLoggedOut;
+	rgb_color white = make_color(255, 255, 255);
+	rgb_color tile = kind == kStateStopped
+		? make_color(150, 152, 156) : make_color(42, 46, 54);
+	rgb_color off = Blend(tile, white, kind == kStateStopped ? 0.35f : 0.27f);
+	rgb_color badge = tile;
+	bool hasBadge = true;
+	switch (kind) {
+		case kStateConnected: badge = make_color(46, 184, 92); break;
+		case kStateConnecting: badge = make_color(66, 133, 244); break;
+		case kStateLoggedOut: badge = make_color(245, 166, 35); break;
+		case kStateNoService: badge = make_color(226, 60, 50); break;
+		default: hasBadge = false; break;
+	}
+
+	// At the Deskbar's 16 px: a 15 px tile, 3 px dots 4 px apart on whole
+	// pixels, a 7 px badge.
+	int tileSize = size % 2 == 0 ? size - 1 : size;
+	int pad = (tileSize * 2 + 7) / 15;
+	int cell = (tileSize - 2 * pad + 1) / 3;
+	float dot = cell - 1;
+	int inset = (tileSize - (3 * cell - 1)) / 2;
+	float corner = tileSize / 5.0f;
+	int badgeSize = tileSize / 2;
+	if (badgeSize % 2 == 0)
+		badgeSize++;
+	float badgeCenter = size - badgeSize / 2.0f;
+	float badgeRadius = badgeSize / 2.0f;
+
+	uint8* bits = (uint8*)bitmap->Bits();
+	int32 bytesPerRow = bitmap->BytesPerRow();
+	for (int py = 0; py < size; py++) {
+		for (int px = 0; px < size; px++) {
+			float x = px + 0.5f;
+			float y = py + 0.5f;
+			rgb_color color = background;
+			if (px < tileSize && py < tileSize) {
+				color = Blend(color, tile, RoundRectCoverage(x, y, tileSize, corner));
+				for (int row = 0; row < 3; row++) {
+					for (int column = 0; column < 3; column++) {
+						bool on = lit && (row == 1 || (column == 1 && row == 2));
+						float coverage = DiscCoverage(x, y,
+							inset + cell * column + dot / 2, inset + cell * row + dot / 2,
+							dot / 2);
+						if (coverage > 0)
+							color = Blend(color, on ? white : off, coverage);
+					}
+				}
+			}
+			if (hasBadge) {
+				// A ring of the background separates the badge from the tile.
+				color = Blend(color, background,
+					DiscCoverage(x, y, badgeCenter, badgeCenter, badgeRadius + 1));
+				color = Blend(color, badge,
+					DiscCoverage(x, y, badgeCenter, badgeCenter, badgeRadius));
+				// Not running: a white bar across it, "no entry".
+				if (kind == kStateNoService && badgeSize >= 7
+					&& py == (int)badgeCenter
+					&& fabsf(x - badgeCenter) <= badgeRadius - 1.5f) {
+					color = white;
+				}
+			}
+			uint8* pixel = bits + py * bytesPerRow + px * 4;
+			pixel[0] = color.blue;
+			pixel[1] = color.green;
+			pixel[2] = color.red;
+			pixel[3] = 255;
+		}
+	}
+	return bitmap;
 }
 
 
 void
 TrayView::Draw(BRect updateRect)
 {
+	SetDrawingMode(B_OP_COPY);
 	FillRect(updateRect, B_SOLID_LOW);
 
-	rgb_color color;
-	switch (fState.Kind()) {
-		case kStateConnected: color = make_color(52, 168, 83); break;
-		case kStateConnecting: color = make_color(230, 160, 30); break;
-		case kStateLoggedOut: color = make_color(210, 70, 60); break;
-		default: color = make_color(140, 140, 140); break;
-	}
-	rgb_color dim = ui_color(B_MENU_ITEM_TEXT_COLOR);
-	dim = tint_color(dim, dim.red + dim.green + dim.blue > 384
-		? B_DARKEN_3_TINT : B_LIGHTEN_2_TINT);
-
-	// Tailscale's mark: three rows of three dots, the "T" of them lit.
+	// Before the first answer the item looks like a disconnected node.
+	int kind = fHaveState ? fState.Kind() : kStateStopped;
 	BRect bounds = Bounds();
-	float size = bounds.Width() < bounds.Height() ? bounds.Width() : bounds.Height();
-	float step = (size + 1) / 3;
-	float radius = step * 0.36f;
-	float left = bounds.left + (bounds.Width() - size) / 2;
-	float top = bounds.top + (bounds.Height() - size) / 2;
-	SetDrawingMode(B_OP_OVER);
-	for (int row = 0; row < 3; row++) {
-		for (int column = 0; column < 3; column++) {
-			// The T: the middle row and the dot below its middle.
-			bool lit = row == 1 || (column == 1 && row == 2);
-			SetHighColor(lit ? color : dim);
-			FillEllipse(BPoint(left + step * column + step / 2,
-				top + step * row + step / 2), radius, radius);
-		}
-	}
+	int size = (int)(bounds.Width() < bounds.Height()
+		? bounds.Width() : bounds.Height()) + 1;
+	BBitmap* icon = RenderIcon(size, kind, LowColor());
+	if (icon == NULL)
+		return;
+	DrawBitmap(icon, BPoint(
+		floorf(bounds.left + (bounds.Width() + 1 - size) / 2),
+		floorf(bounds.top + (bounds.Height() + 1 - size) / 2)));
+	delete icon;
 }
 
 
@@ -809,7 +973,7 @@ TrayView::MouseDown(BPoint where)
 	if (!fState.reachable) {
 		menu->AddItem(new BMenuItem(T("Start service"), new BMessage(kMsgStartService)));
 	} else if (kind == kStateLoggedOut) {
-		menu->AddItem(new BMenuItem(T("Sign in…"), new BMessage(kMsgOpenApp)));
+		menu->AddItem(new BMenuItem(T("Sign in…"), new BMessage(kMsgSignIn)));
 	} else if (kind == kStateConnected || kind == kStateConnecting) {
 		menu->AddItem(new BMenuItem(T("Disconnect"), new BMessage(kMsgDisconnect)));
 	} else {
@@ -828,6 +992,20 @@ TrayView::MouseDown(BPoint where)
 	ConvertToScreen(&where);
 	BRect clickToOpen(where.x - 4, where.y - 4, where.x + 4, where.y + 4);
 	menu->Go(where, true, true, clickToOpen, true);
+}
+
+
+void
+TrayView::_SignIn()
+{
+	// A link the daemon already has is opened at once; otherwise the daemon
+	// is asked for one and _Apply() opens it when it comes.
+	if (fState.authUrl.Length() > 0) {
+		OpenUrl(fState.authUrl.String());
+		return;
+	}
+	fOpenAuthUrl = true;
+	_Wake(kActionSignIn);
 }
 
 
@@ -870,17 +1048,18 @@ TrayView::MessageReceived(BMessage* message)
 				be_clipboard->Unlock();
 			}
 			break;
-		case kMsgAdmin: {
-			const char* arguments[] = { ADMIN_URL };
-			be_roster->Launch("application/x-vnd.Be.URL.https", 1, arguments);
+		case kMsgAdmin:
+			OpenUrl(ADMIN_URL);
 			break;
-		}
 		case kMsgOpenApp:
 			be_roster->Launch(APP_SIGNATURE);
 			break;
 		case kMsgStartService:
 			_StartService();
 			_Wake(kActionNone);
+			break;
+		case kMsgSignIn:
+			_SignIn();
 			break;
 		case kMsgRemove: {
 			SetOptedOut(true);

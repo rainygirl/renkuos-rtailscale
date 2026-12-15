@@ -78,11 +78,19 @@ expect() {
 wifi 192.0.2.5 link 1
 echo Running >"$work/fake/backend"
 : >"$work/fake/events"
-PATH="$work/fake:$PATH" TS_STATE_DIR="$work/state" TS_NET_POLL=1 TS_NET_SETTLE=2 \
+PATH="$work/fake:$PATH" TS_STATE_DIR="$work/state" TS_LOCK_DIR="$work/lock" TS_NET_POLL=1 TS_NET_SETTLE=2 \
 	TS_HEALTH_INTERVAL=2 TS_BACKOFF_MAX=8 "$work/bin/tailscaled-service" &
 service=$!
 sleep 3
 expect "started once" 1 "$(count start)"
+
+# A second copy (the launch job and the post-install script at once, or the
+# "Start service" button) leaves at once, without a second daemon.
+PATH="$work/fake:$PATH" TS_STATE_DIR="$work/state" TS_LOCK_DIR="$work/lock" \
+	"$work/bin/tailscaled-service"
+expect "second copy exits" 0 $?
+sleep 1
+expect "no second daemon" 1 "$(count start)"
 
 # Only the tailnet's own interface changes: not a network change.
 wifi 192.0.2.5 link 7

@@ -108,6 +108,33 @@ if "$cli" --socket="$sock" version --daemon >/dev/null 2>&1; then
 	echo "tailscaled is already running" >>"$log"
 	exit 0
 fi
+
+# One copy of this script at a time. The launch job, the package's
+# post-install script and R Tailscale's "Start service" can all start it, and
+# two of them at the same moment would both find no daemon above. mkdir is
+# atomic; the directory holds the owner's pid, and one whose owner is gone
+# (killed with -9) is taken over. It lives in /tmp, which is emptied at boot,
+# so a pid from before a reboot is never mistaken for a live owner.
+lock=${TS_LOCK_DIR:-/tmp/tailscaled-service.lock}
+take_lock() {
+	mkdir "$lock" 2>/dev/null && { echo $$ >"$lock/pid"; return 0; }
+	owner=$(cat "$lock/pid" 2>/dev/null)
+	if [ -z "$owner" ]; then
+		sleep 1     # the owner may not have written its pid yet
+		owner=$(cat "$lock/pid" 2>/dev/null)
+	fi
+	if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+		return 1
+	fi
+	rm -rf "$lock"
+	mkdir "$lock" 2>/dev/null && { echo $$ >"$lock/pid"; return 0; }
+	return 1
+}
+if ! take_lock; then
+	echo "tailscaled-service: $(date '+%Y-%m-%d %H:%M:%S') another copy is running (pid $(cat "$lock/pid" 2>/dev/null))" >>"$log"
+	exit 0
+fi
+trap '[ "$(cat "$lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$lock"' EXIT
 [ -f "$log" ] && mv -f "$log" "$log.1"
 
 # Run in the background ("run_daemon &"): the exec makes $! the daemon itself.
@@ -209,6 +236,19 @@ while [ $stopping = 0 ]; do
 			i=$((i + 1))
 		done
 		kill -KILL "$pid" 2>/dev/null
+	elif [ $stopping = 1 ]; then
+		# The trap has sent SIGTERM. A daemon that does not finish shutting
+		# down (seen while it waits for a sign-in) would keep this script,
+		# and the stop, waiting for ever.
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ $i -lt 15 ]; do
+			pause 1
+			i=$((i + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			note "tailscaled did not stop within 15s of SIGTERM; killing it"
+			kill -KILL "$pid" 2>/dev/null
+		fi
 	fi
 	wait "$pid" 2>/dev/null
 	status=$?

@@ -1,0 +1,11 @@
+# The Tailscale icon in the Deskbar tray. Installed as data/user_launch/
+# rtailscale-tray: read by the user's launch_daemon at each login for a
+# package in /system/packages. It puts the icon into the tray unless it was
+# removed with "Remove from Deskbar" in its menu (that writes "off" to
+# ~/config/settings/tailscale/tray; running RTailscaleTray puts it back).
+target desktop {
+	job x-vnd.rainygirl-rtailscale-tray {
+		launch /boot/system/apps/RTailscaleTray --login
+		no_safemode
+	}
+}

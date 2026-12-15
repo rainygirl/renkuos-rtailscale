@@ -6,6 +6,7 @@
 #
 #   bin/tailscale  bin/tailscaled  bin/tailscaled-service
 #   apps/RTailscale                (with its signature and icon attached)
+#   apps/RTailscaleTray            the Deskbar tray icon, when dist/ has it
 #
 #   ./install.sh                   # this machine's architecture
 #   ./install.sh arm64
@@ -23,8 +24,12 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 prefix=$HOME/config/non-packaged
 
 if [ "${1:-}" = --uninstall ]; then
+	if [ -x "$prefix/apps/RTailscaleTray" ]; then
+		"$prefix/apps/RTailscaleTray" --remove || true
+		rm -f "$HOME/config/settings/tailscale/tray"
+	fi
 	rm -f "$prefix/bin/tailscale" "$prefix/bin/tailscaled" \
-		"$prefix/bin/tailscaled-service" "$prefix/apps/RTailscale"
+		"$prefix/bin/tailscaled-service" "$prefix/apps/RTailscale" "$prefix/apps/RTailscaleTray"
 	echo "removed. Settings and the node key stay in ~/config/settings/tailscale."
 	exit 0
 fi
@@ -56,6 +61,21 @@ xres -o "$tmp" "$prefix/apps/.RTailscale.rsrc"
 rm -f "$prefix/apps/.RTailscale.rsrc"
 mv -f "$tmp" "$prefix/apps/RTailscale"
 mimeset -f "$prefix/apps/RTailscale"
+
+# The tray icon: Deskbar maps the program while the icon is shown, so take
+# the icon out before replacing the file, then put it back.
+if [ -f "$dist/RTailscaleTray" ]; then
+	[ -x "$prefix/apps/RTailscaleTray" ] && "$prefix/apps/RTailscaleTray" --remove || true
+	tmp=$prefix/apps/.RTailscaleTray.new
+	cp "$dist/RTailscaleTray" "$tmp"
+	chmod 0755 "$tmp"
+	rc -o "$prefix/apps/.RTailscaleTray.rsrc" "$here/gui/tray/RTailscaleTray.rdef"
+	xres -o "$tmp" "$prefix/apps/.RTailscaleTray.rsrc"
+	rm -f "$prefix/apps/.RTailscaleTray.rsrc"
+	mv -f "$tmp" "$prefix/apps/RTailscaleTray"
+	mimeset -f "$prefix/apps/RTailscaleTray"
+	"$prefix/apps/RTailscaleTray" || true
+fi
 
 cat <<DONE
 Installed into $prefix:

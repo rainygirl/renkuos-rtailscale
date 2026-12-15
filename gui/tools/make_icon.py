@@ -11,6 +11,7 @@ Everything is a straight-edged polygon in flat colour, so the same list of
 shapes is both the HVIF and the picture:
 
   RTailscale.rdef     the vector_icon resource (rewritten in place)
+  tray/RTailscaleTray.rdef   the same, for the tray program
   RTailscale.hvif     the same bytes as a file
   ../icon.png         256 px render, for the README (needs Pillow)
 
@@ -193,18 +194,20 @@ def main():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     shapes = build_shapes()
     data = hvif(shapes)
-    path = os.path.join(here, "RTailscale.rdef")
-    text = io.open(path, encoding="utf-8").read()
     value = "".join("%02X" % b for b in data)
     block = "resource vector_icon {\n" + "".join(
         '\t$"%s"\n' % value[i:i + 64] for i in range(0, len(value), 64)) + "};\n"
-    text = re.sub(r"resource vector_icon \{.*?\};\n", lambda _: block, text,
-                  flags=re.S)
-    io.open(path, "w", encoding="utf-8").write(text)
+    # The tray program (tray/) shows the same icon in Tracker.
+    for path in (os.path.join(here, "RTailscale.rdef"),
+                 os.path.join(here, "tray", "RTailscaleTray.rdef")):
+        text = io.open(path, encoding="utf-8").read()
+        text = re.sub(r"resource vector_icon \{.*?\};\n", lambda _: block, text,
+                      flags=re.S)
+        io.open(path, "w", encoding="utf-8").write(text)
     # The same bytes as a file, for packaging without Haiku's rc/xres.
     with open(os.path.join(here, "RTailscale.hvif"), "wb") as f:
         f.write(data)
-    print("RTailscale.rdef, RTailscale.hvif: wrote %d-byte HVIF, %d shapes"
+    print("RTailscale.rdef, tray/RTailscaleTray.rdef, RTailscale.hvif: wrote %d-byte HVIF, %d shapes"
           % (len(data), len(shapes)))
     try:
         png(shapes, os.path.join(os.path.dirname(here), "icon.png"))

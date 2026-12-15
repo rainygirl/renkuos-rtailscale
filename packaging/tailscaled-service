@@ -12,23 +12,42 @@
 # "Start service" button. A second copy exits at once: tailscaled refuses to
 # start while another one owns the socket.
 #
+# It stays with the daemon and keeps it going:
+#  - a daemon that exits is started again, after 5 s, then twice as long each
+#    time it fails again quickly (up to 5 minutes); after 5 quick failures in a
+#    row there is one notification;
+#  - the network is looked at every 5 s (the addresses of the interfaces that
+#    are up and have a link, from ifconfig; the tailnet's own tun interface
+#    does not count). Once it has changed and settled, a node that should be
+#    connected but is not Running - or a daemon that no longer answers - is
+#    restarted, which reconnects it. A node the user disconnected (Stopped) or
+#    that needs a sign-in is left alone;
+#  - a daemon whose LocalAPI stops answering for 3 minutes is restarted.
+# SIGTERM or SIGINT stop the daemon and this script together.
+#
 #   TS_TUN           default tun,userspace-networking
 #                    ("userspace-networking" alone never touches the system)
 #   TS_SOCKS5_ADDR   default 127.0.0.1:1055
 #   TS_HTTP_ADDR     default 127.0.0.1:1056
+#   TS_SUPERVISE     0: run the daemon once, as before, without watching it
+#   TS_NET_POLL, TS_NET_SETTLE, TS_HEALTH_INTERVAL, TS_BACKOFF_MAX
+#                    seconds: 5, 30, 60, 300 (shorter ones are for tests/)
 set -u
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 state_dir=${TS_STATE_DIR:-/boot/home/config/settings/tailscale}
 tun=${TS_TUN:-tun,userspace-networking}
+sock=$state_dir/tailscaled.sock
 mkdir -p "$state_dir"
 
 daemon=$here/tailscaled
 [ -x "$daemon" ] || daemon=tailscaled
+cli=$here/tailscale
+[ -x "$cli" ] || cli=tailscale
 
-# Each start begins a new log; the previous one is kept once.
+# Each start of this script begins a new log; the previous one is kept once.
 log=$state_dir/tailscaled.log
-[ -f "$log" ] && mv -f "$log" "$log.1"
+note() { echo "tailscaled-service: $(date '+%Y-%m-%d %H:%M:%S') $*" >>"$log"; }
 
 # In TUN mode the daemon puts its own resolver into the system's resolv.conf
 # and its routes into the routing table. Stopped with SIGTERM or SIGINT it
@@ -38,24 +57,187 @@ log=$state_dir/tailscaled.log
 # starting, for the case where this script was killed as well. It must not
 # run while another daemon is alive, hence the socket check.
 cleanup() {
-	"$daemon" --cleanup --tun="$tun" --socket="$state_dir/tailscaled.sock" \
+	"$daemon" --cleanup --tun="$tun" --socket="$sock" \
 		--statedir="$state_dir" >>"$log" 2>&1
 }
 
-if "$here/tailscale" --socket="$state_dir/tailscaled.sock" version --daemon >/dev/null 2>&1; then
-	echo "tailscaled is already running" >"$log"
+# A command that may hang (a wedged daemon) gets this long, then is killed.
+limited() {
+	secs=$1
+	shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout -s KILL "$secs" "$@"
+		return
+	fi
+	"$@" &
+	lpid=$!
+	(sleep "$secs"; kill -KILL $lpid 2>/dev/null) &
+	wpid=$!
+	wait $lpid
+	lstatus=$?
+	kill $wpid 2>/dev/null
+	return $lstatus
+}
+
+# The daemon's BackendState (Running, Starting, Stopped, NeedsLogin...), or
+# nothing when it does not answer.
+backend_state() {
+	limited 10 "$cli" --socket="$sock" status --json 2>/dev/null \
+		| sed -n 's/^[[:space:]]*"BackendState":[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n 1
+}
+
+# One line per interface that is up, has a link and an IPv4 address; the tun
+# interfaces are the tailnet itself. Haiku's ifconfig prints the interface
+# name at the start of a line, its addresses and flags indented below it.
+net_signature() {
+	ifconfig 2>/dev/null | awk '
+		function flush() {
+			if (name != "" && addr != "" && up && link && name !~ /(^|\/)tun/ && name != "loop")
+				printf "%s=%s;", name, addr
+		}
+		/^[^ \t]/ { flush(); name = $1; addr = ""; up = 0; link = 0; next }
+		/inet addr:/ {
+			a = $0; sub(/.*inet addr:[ \t]*/, "", a); sub(/[, \t].*/, "", a)
+			if (a != "--" && a !~ /^127\./ && addr == "") addr = a
+		}
+		/MTU:/ { up = ($0 ~ / up( |$)/); link = ($0 ~ / link( |$)/) }
+		END { flush() }'
+}
+
+if "$cli" --socket="$sock" version --daemon >/dev/null 2>&1; then
+	echo "tailscaled is already running" >>"$log"
 	exit 0
 fi
+[ -f "$log" ] && mv -f "$log" "$log.1"
 
-cleanup
-"$daemon" \
-	--tun="$tun" \
-	--socket="$state_dir/tailscaled.sock" \
-	--state="$state_dir/tailscaled.state" \
-	--statedir="$state_dir" \
-	--socks5-server="${TS_SOCKS5_ADDR:-127.0.0.1:1055}" \
-	--outbound-http-proxy-listen="${TS_HTTP_ADDR:-127.0.0.1:1056}" \
-	>>"$log" 2>&1
-status=$?
-cleanup
-exit $status
+# Run in the background ("run_daemon &"): the exec makes $! the daemon itself.
+run_daemon() {
+	exec "$daemon" \
+		--tun="$tun" \
+		--socket="$sock" \
+		--state="$state_dir/tailscaled.state" \
+		--statedir="$state_dir" \
+		--socks5-server="${TS_SOCKS5_ADDR:-127.0.0.1:1055}" \
+		--outbound-http-proxy-listen="${TS_HTTP_ADDR:-127.0.0.1:1056}" \
+		>>"$log" 2>&1
+}
+
+if [ "${TS_SUPERVISE:-1}" = 0 ]; then
+	cleanup
+	run_daemon &
+	wait $!
+	status=$?
+	cleanup
+	exit $status
+fi
+
+pid=
+stopping=0
+trap 'stopping=1; [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null' INT TERM
+
+# sleep that a signal can cut short
+pause() {
+	sleep "$1" &
+	wait $! 2>/dev/null
+}
+
+poll=${TS_NET_POLL:-5}
+settle=${TS_NET_SETTLE:-30}
+health=${TS_HEALTH_INTERVAL:-60}
+backoff_max=${TS_BACKOFF_MAX:-300}
+backoff=5
+quick=0
+notified=0
+while [ $stopping = 0 ]; do
+	# Keep the log from growing without end across restarts.
+	if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 2000000 ]; then
+		mv -f "$log" "$log.1"
+	fi
+	cleanup
+	started=$(date +%s)
+	run_daemon &
+	pid=$!
+	note "started tailscaled (pid $pid)"
+
+	net=$(net_signature)
+	changed=0     # when the network last changed, 0 = settled
+	silent=0      # LocalAPI checks in a row without an answer
+	checked=$started
+	reason=
+	while kill -0 "$pid" 2>/dev/null; do
+		pause "$poll"
+		[ $stopping = 1 ] && break
+		now=$(date +%s)
+		current=$(net_signature)
+		if [ "$current" != "$net" ]; then
+			net=$current
+			changed=$now
+			note "network changed"
+		fi
+		# After a change: give the daemon some time to follow it by itself.
+		if [ $changed -gt 0 ] && [ -n "$net" ] && [ $((now - changed)) -ge "$settle" ]; then
+			changed=0
+			state=$(backend_state)
+			case $state in
+			Running|Stopped|NeedsLogin|NeedsMachineAuth) ;;
+			*)
+				reason="the node is '${state:-not answering}' after the network changed"
+				break
+				;;
+			esac
+		fi
+		if [ $((now - checked)) -ge "$health" ]; then
+			checked=$now
+			if [ -z "$(backend_state)" ]; then
+				silent=$((silent + 1))
+				if [ $silent -ge 3 ]; then
+					reason="the daemon has not answered for $((3 * health))s"
+					break
+				fi
+			else
+				silent=0
+			fi
+		fi
+	done
+
+	if [ -n "$reason" ]; then
+		note "restarting tailscaled: $reason"
+		kill -TERM "$pid" 2>/dev/null
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ $i -lt 15 ]; do
+			pause 1
+			i=$((i + 1))
+		done
+		kill -KILL "$pid" 2>/dev/null
+	fi
+	wait "$pid" 2>/dev/null
+	status=$?
+	pid=
+	cleanup
+	[ $stopping = 1 ] && break
+
+	ran=$(($(date +%s) - started))
+	if [ -n "$reason" ]; then
+		delay=1      # a deliberate restart: at once
+	elif [ $ran -ge "$backoff_max" ]; then
+		backoff=5    # it had been running fine for a while
+		quick=0
+		delay=$backoff
+	else
+		quick=$((quick + 1))
+		delay=$backoff
+		backoff=$((backoff * 2))
+		[ $backoff -gt "$backoff_max" ] && backoff=$backoff_max
+	fi
+	note "tailscaled exited with status $status after ${ran}s; starting it again in ${delay}s"
+	if [ $quick -ge 5 ] && [ $notified = 0 ]; then
+		notified=1
+		notify --type error --group "R Tailscale" --title "Tailscale" \
+			--messageID tailscaled-service \
+			"The Tailscale service keeps stopping. It is started again every few minutes; see ~/config/settings/tailscale/tailscaled.log." \
+			>/dev/null 2>&1 &
+	fi
+	pause $delay
+done
+note "stopped"
+exit 0

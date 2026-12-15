@@ -62,9 +62,14 @@ scp tailscale-haiku386.tar.gz user@haiku-box:
 | --- | --- |
 | `tailscaled` | 데몬 |
 | `tailscale` | CLI |
-| `tailscale-haiku` | 런처: 데몬을 띄우고 `up`을 실행한 뒤 Running 도달까지 대기 |
+| `tailscale-haiku` | 런처: 데몬을 띄우고 `up`을 실행한 뒤 Running 도달까지 대기, 이후 계속 실행되도록 관리 |
 
 `tailscale-haiku`로 시작하고 그대로 두면 됩니다. 최초 실행 시 인증 URL을 출력합니다.
+그 뒤에도 데몬을 지켜봅니다. 데몬이 끝나거나 응답하지 않으면 다시 시작하고
+(계속 그러면 간격을 점점 늘립니다), 네트워크 주소가 바뀌어도 다시 시작합니다.
+이 포트의 데몬은 주소 변화를 스스로 따라가지 못하기 때문입니다. 단, 일부러
+연결을 끊은 노드는 그대로 둡니다. `tailscale-haiku stop`은 둘 다 멈추고,
+`TS_SUPERVISE=0`이면 예전처럼 데몬이 끝나기를 기다리기만 합니다.
 
 ### 직접 패치를 적용하려면
 

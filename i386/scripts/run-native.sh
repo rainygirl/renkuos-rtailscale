@@ -21,7 +21,22 @@ startup_timeout=${TS_STARTUP_TIMEOUT:-60}
 # AGENTS.md. Appended so a user-set GODEBUG is preserved.
 export GODEBUG="${GODEBUG:+$GODEBUG,}asyncpreemptoff=1"
 
+launcher_file=$state_dir/launcher.pid
+
 mkdir -p "$state_dir"
+
+# team_runs <id> <text>: whether team <id> is alive and its command line
+# contains <text>. A pid file can outlive a reboot, and Haiku hands the same
+# team ids out again: never stop a team just because an old file names it.
+team_runs()
+{
+	case $1 in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	kill -0 "$1" 2>/dev/null || return 1
+	ps 2>/dev/null | awk -v id="$1" -v text="$2" \
+		'$(NF-3) == id && index($0, text) { found = 1 } END { exit !found }'
+}
 
 stop_pid()
 {
@@ -29,7 +44,7 @@ stop_pid()
 	case $target_pid in
 		''|*[!0-9]*) return ;;
 	esac
-	if ! kill -0 "$target_pid" 2>/dev/null; then
+	if ! team_runs "$target_pid" tailscaled; then
 		return
 	fi
 	kill "$target_pid" 2>/dev/null || true
@@ -80,6 +95,19 @@ kill_all_tailscaled()
 }
 
 if [ "${1:-}" = stop ]; then
+	# A launcher that is still watching the daemon would start it again: stop
+	# it first (its trap stops its daemon too).
+	launcher_pid=$(sed -n '1p' "$launcher_file" 2>/dev/null || true)
+	case $launcher_pid in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$launcher_pid" != $$ ] && team_runs "$launcher_pid" tailscale-haiku; then
+				kill "$launcher_pid" 2>/dev/null || true
+				sleep 2
+			fi
+			;;
+	esac
+	rm -f "$launcher_file"
 	old_pid=$(sed -n '1p' "$pid_file" 2>/dev/null || true)
 	if [ -n "$old_pid" ] && [ -S "$socket" ]; then
 		stop_pid "$old_pid"
@@ -92,11 +120,140 @@ if [ "${1:-}" = stop ]; then
 	exit 0
 fi
 
+# --- Supervision ------------------------------------------------------------
+#
+# Once the node is Running, this launcher stays with it (TS_SUPERVISE=0 turns
+# that off and just waits for the daemon, as before):
+#
+#  - a daemon that exits is started again; a launch that never gets the node
+#    Running is tried again. The waits grow 5 s, 10 s, ... up to 5 minutes
+#    while the failures come quickly, and after 5 of them in a row there is one
+#    notification;
+#  - the network is looked at every 5 s (the addresses of the interfaces that
+#    are up and have a link, from ifconfig). This port's daemon does not
+#    follow a change of address by itself, so once the network has settled on
+#    an address other than the one the node came up with, the daemon is
+#    restarted and "up" run again - unless the user disconnected (Stopped) or
+#    the node needs a sign-in;
+#  - a daemon whose LocalAPI does not answer 3 checks in a row (2 minutes
+#    apart) is restarted.
+#
+# A restart runs this script again (exec), with the next wait in
+# TS_SUPERVISE_DELAY and the count of quick failures in TS_SUPERVISE_QUICK.
+supervise=${TS_SUPERVISE:-1}
+net_poll=${TS_NET_POLL:-5}
+net_settle=${TS_NET_SETTLE:-20}
+health_interval=${TS_HEALTH_INTERVAL:-120}
+backoff_max=${TS_BACKOFF_MAX:-300}
+
+# One "name=address;" per interface that is up, has a link and an IPv4 address.
+net_signature() {
+	ifconfig 2>/dev/null | awk '
+		function flush() {
+			if (name != "" && addr != "" && up && link && name !~ /(^|\/)tun/ && name != "loop")
+				printf "%s=%s;", name, addr
+		}
+		/^[^ \t]/ { flush(); name = $1; addr = ""; up = 0; link = 0; next }
+		/inet addr:/ {
+			a = $0; sub(/.*inet addr:[ \t]*/, "", a); sub(/[, \t].*/, "", a)
+			if (a != "--" && a !~ /^127\./ && addr == "") addr = a
+		}
+		/MTU:/ { up = ($0 ~ / up( |$)/); link = ($0 ~ / link( |$)/) }
+		END { flush() }'
+}
+
+# The last state the daemon switched to, from its log ("Switching ipn state
+# Starting -> Running"); asking the CLI would risk its startup wedge.
+logged_state() {
+	grep -a "Switching ipn state" "$log_file" 2>/dev/null | tail -n 1 \
+		| sed -n 's/.*-> \([A-Za-z]*\).*/\1/p'
+}
+
+# Whether the LocalAPI answers, with a time limit: the CLI under GOMAXPROCS=1
+# (see run_tailscale_cli) and killed if it wedges.
+daemon_answers() {
+	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 "$script_dir/tailscale" --socket="$socket" \
+		status --json >/dev/null 2>&1 &
+	probe_pid=$!
+	waited=0
+	while kill -0 "$probe_pid" 2>/dev/null && [ "$waited" -lt 15 ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if kill -0 "$probe_pid" 2>/dev/null; then
+		kill -9 "$probe_pid" 2>/dev/null || true
+		return 1
+	fi
+	wait "$probe_pid"
+}
+
+# Stop the daemon and run this launcher again: $1 says why, $2 is 1 when it
+# counts as a quick failure (then the wait grows), 0 for a deliberate restart.
+restart_launcher() {
+	echo "$1; starting again" >&2
+	if [ -n "$daemon_pid" ]; then
+		stop_pid "$daemon_pid"
+	fi
+	kill_all_tailscaled
+	daemon_pid=""
+	rm -f "$socket" "$ready_file" "$pid_file"
+	trap - EXIT INT TERM
+	if [ "$2" = 1 ]; then
+		quick=$((${TS_SUPERVISE_QUICK:-0} + 1))
+		delay=${TS_SUPERVISE_DELAY:-0}
+		if [ "$delay" -lt 5 ]; then delay=5; else delay=$((delay * 2)); fi
+		[ "$delay" -gt "$backoff_max" ] && delay=$backoff_max
+	else
+		quick=0
+		delay=1
+	fi
+	notified=${TS_SUPERVISE_NOTIFIED:-0}
+	if [ "$quick" -ge 5 ] && [ "$notified" = 0 ]; then
+		notified=1
+		notify --type error --group "R Tailscale" --title "Tailscale" \
+			--messageID tailscaled-service \
+			"The Tailscale service keeps stopping. It is started again every few minutes; see ~/config/settings/tailscale/launcher.log." \
+			>/dev/null 2>&1 || true
+	fi
+	TS_SUPERVISE_DELAY=$delay TS_SUPERVISE_QUICK=$quick TS_SUPERVISE_NOTIFIED=$notified \
+		exec "$0"
+}
+
+# A launch that did not get the node Running: try again later, or give up as
+# before when not supervising.
+startup_failed() {
+	echo "error: $1" >&2
+	if [ "$supervise" = 0 ]; then
+		exit 1
+	fi
+	restart_launcher "$1" 1
+}
+
+if [ "$supervise" != 0 ]; then
+	# One launcher at a time: a second one (R Tailscale's "Start service", the
+	# tray's) would stop this one's daemon, and the two would take turns.
+	other=$(sed -n '1p' "$launcher_file" 2>/dev/null || true)
+	case $other in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$other" != $$ ] && team_runs "$other" tailscale-haiku; then
+				echo "tailscale-haiku is already running (pid $other)"
+				exit 0
+			fi
+			;;
+	esac
+	printf '%s\n' $$ > "$launcher_file"
+	if [ "${TS_SUPERVISE_DELAY:-0}" -gt 0 ]; then
+		echo "Waiting ${TS_SUPERVISE_DELAY}s before starting tailscaled again..."
+		sleep "$TS_SUPERVISE_DELAY"
+	fi
+fi
+
 # Never unlink the socket of a daemon that is still running. Doing so leaves
 # the old process alive but unreachable and lets a second daemon contend for
 # the proxy ports and state file.
 old_pid=$(sed -n '1p' "$pid_file" 2>/dev/null || true)
-if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+if [ -n "$old_pid" ] && team_runs "$old_pid" tailscaled; then
 	if [ ! -S "$socket" ]; then
 		echo "error: pid file names a live process ($old_pid), but its LocalAPI socket is missing" >&2
 		echo "run '$0 stop' before starting another daemon" >&2
@@ -195,9 +352,8 @@ while [ "$attempt" -le "$max_attempts" ]; do
 done
 
 if [ "$ready" -ne 1 ]; then
-	echo "error: tailscaled LocalAPI did not become ready after $max_attempts attempts" >&2
 	echo "The Haiku/386 runtime wedged on every startup attempt." >&2
-	exit 1
+	startup_failed "tailscaled LocalAPI did not become ready after $max_attempts attempts"
 fi
 
 echo "LocalAPI is ready: $socket"
@@ -416,9 +572,8 @@ while [ "$cycle" -le "$cycles" ]; do
 done
 
 if [ "$running" -ne 1 ]; then
-	echo "error: the node never reached Running after $cycles cycles" >&2
 	echo "Nothing that goes through the tailnet will work; see $log_file." >&2
-	exit 1
+	startup_failed "the node never reached Running after $cycles cycles"
 fi
 
 echo "Tailscale is running."
@@ -426,4 +581,53 @@ echo "SOCKS5 proxy: 127.0.0.1:$socks_port"
 echo "HTTP proxy:   127.0.0.1:$http_port"
 echo "Leave this terminal open; press Ctrl+C to stop tailscaled."
 
-wait "$daemon_pid"
+if [ "$supervise" = 0 ]; then
+	wait "$daemon_pid"
+	exit
+fi
+
+started=$(date +%s)
+up_net=$(net_signature)
+net=$up_net
+changed=0
+silent=0
+checked=$started
+while kill -0 "$daemon_pid" 2>/dev/null; do
+	sleep "$net_poll"
+	now=$(date +%s)
+	current=$(net_signature)
+	if [ "$current" != "$net" ]; then
+		net=$current
+		changed=$now
+		echo "network changed"
+	fi
+	# Settled on a new address: the daemon's sockets belong to the old one.
+	if [ "$changed" -gt 0 ] && [ $((now - changed)) -ge "$net_settle" ]; then
+		changed=0
+		if [ -n "$net" ] && [ "$net" != "$up_net" ]; then
+			case $(logged_state) in
+				Stopped|NeedsLogin|NeedsMachineAuth) up_net=$net ;; # the user's choice
+				*) restart_launcher "the network changed" 0 ;;
+			esac
+		fi
+	fi
+	if [ $((now - checked)) -ge "$health_interval" ]; then
+		checked=$now
+		if daemon_answers; then
+			silent=0
+		else
+			silent=$((silent + 1))
+			[ "$silent" -ge 3 ] && restart_launcher "tailscaled stopped answering" 0
+		fi
+	fi
+done
+
+status=0
+wait "$daemon_pid" 2>/dev/null || status=$?
+daemon_pid=""
+ran=$(($(date +%s) - started))
+if [ "$ran" -ge "$backoff_max" ]; then
+	# It had been running fine for a while: start again at once.
+	restart_launcher "tailscaled exited (status $status) after ${ran}s" 0
+fi
+restart_launcher "tailscaled exited (status $status) after ${ran}s" 1

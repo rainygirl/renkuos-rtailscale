@@ -74,10 +74,15 @@ which installs into `~/config/non-packaged/bin`:
 | --- | --- |
 | `tailscaled` | the daemon |
 | `tailscale` | the CLI |
-| `tailscale-haiku` | launcher: starts the daemon, runs `up`, waits for Running |
+| `tailscale-haiku` | launcher: starts the daemon, runs `up`, waits for Running, then keeps it running |
 
 Start it with `tailscale-haiku` and leave it running; it prints the
-authentication URL on first use.
+authentication URL on first use. It then stays with the daemon: a daemon that
+exits, or stops answering, is started again (with growing waits while that
+keeps happening), and so is one whose network address has changed, as this
+port's daemon does not follow that by itself - unless the node was
+disconnected on purpose. `tailscale-haiku stop` stops both; `TS_SUPERVISE=0`
+only waits for the daemon, as earlier versions did.
 
 ### Applying the patch by hand
 

@@ -69,7 +69,7 @@ index 8de3117..fe8acf5 100644
  package main
  
 diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
-index d7c19f5..6f6900e 100644
+index d7c19f5..45ed6d1 100644
 --- a/cmd/tailscaled/tailscaled.go
 +++ b/cmd/tailscaled/tailscaled.go
 @@ -80,7 +80,9 @@ func defaultTunName() string {
@@ -91,7 +91,53 @@ index d7c19f5..6f6900e 100644
  	dns.CleanUp(logf, netMon, sys.Bus.Get(), sys.HealthTracker.Get(), args.tunname)
  	router.CleanUp(logf, netMon, args.tunname)
  	// If the cleanUp flag was passed, then exit.
-@@ -778,9 +781,10 @@ func handleSubnetsInNetstack() bool {
+@@ -550,6 +553,35 @@ func run() (err error) {
+ 
+ var sigPipe os.Signal // set by sigpipe.go
+ 
++// haikuShutdownTimeout is how long a shutdown that a signal started may take
++// on Haiku before the process exits regardless.
++const haikuShutdownTimeout = 5 * time.Second
++
++// haikuShutdownWatchdog makes sure a SIGTERM or SIGINT ends the process on
++// Haiku. The service script, launch_roster stop and the package's
++// pre-uninstall script stop the daemon with SIGTERM; a shutdown that got
++// stuck in some part of the backend kept the old daemon running (and its
++// files busy) after the package was removed or updated. A second signal
++// exits at once, and so does a shutdown that has not finished within
++// haikuShutdownTimeout; the goroutines are written to the log first, to show
++// where it was stuck. The DNS and routing state are restored by the next
++// start or by "tailscaled --cleanup", which the service script runs after
++// the daemon has exited.
++func haikuShutdownWatchdog(logf logger.Logf, interrupt <-chan os.Signal) {
++	timer := time.NewTimer(haikuShutdownTimeout)
++	defer timer.Stop()
++	select {
++	case s := <-interrupt:
++		logf("tailscaled got signal %v again; exiting now", s)
++	case <-timer.C:
++		logf("shutdown has not finished after %v; exiting", haikuShutdownTimeout)
++	}
++	buf := make([]byte, 1<<20)
++	buf = buf[:runtime.Stack(buf, true)]
++	logf("goroutines at exit:\n%s", buf)
++	os.Exit(1)
++}
++
+ // logID may be the zero value if logging is not in use.
+ func startIPNServer(ctx context.Context, logf logger.Logf, logID logid.PublicID, sys *tsd.System) error {
+ 	ln, err := safesocket.Listen(args.socketpath)
+@@ -578,6 +610,9 @@ func startIPNServer(ctx context.Context, logf logger.Logf, logID logid.PublicID,
+ 			case s := <-interrupt:
+ 				logf("tailscaled got signal %v; shutting down", s)
+ 				cancel()
++				if runtime.GOOS == "haiku" {
++					go haikuShutdownWatchdog(logf, interrupt)
++				}
+ 				return
+ 			case <-wgEngineClosed:
+ 				logf("wgengine has been closed; shutting down")
+@@ -778,9 +813,10 @@ func handleSubnetsInNetstack() bool {
  		return true
  	}
  	switch runtime.GOOS {
@@ -104,7 +150,7 @@ index d7c19f5..6f6900e 100644
  		return true
  	}
  	return false
-@@ -843,7 +847,7 @@ func tryEngine(logf logger.Logf, sys *tsd.System, name string) (onlyNetstack boo
+@@ -843,7 +879,7 @@ func tryEngine(logf logger.Logf, sys *tsd.System, name string) (onlyNetstack boo
  			return false, err
  		}
  

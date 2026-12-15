@@ -86,6 +86,9 @@ pkgman uninstall renkuos_rtailscale
 
 32 ビット x86 で削除するパッケージは `renkuos_rtailscale_x86` です。
 
+パッケージを削除または更新すると、動いているサービスを先に止めます(更新では
+そのあと新しいサービスを起動します)。古いデーモンが次の起動まで残ることはありません。
+
 ## 32 ビット x86
 
 32 ビット版のパッケージは `renkuos_rtailscale_x86` です。デーモンと CLI は別の、

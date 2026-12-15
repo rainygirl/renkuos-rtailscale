@@ -84,6 +84,9 @@ pkgman uninstall renkuos_rtailscale
 
 32비트 x86에서 제거할 패키지는 `renkuos_rtailscale_x86`입니다.
 
+패키지를 제거하거나 업데이트하면 실행 중인 서비스를 먼저 멈춥니다(업데이트는
+그다음 새 서비스를 시작합니다). 그래서 옛 데몬이 다음 부팅까지 남아 있지 않습니다.
+
 ## 32비트 x86
 
 32비트 패키지는 `renkuos_rtailscale_x86`입니다. 데몬과 CLI는 별도의 훨씬 큰

@@ -83,7 +83,7 @@ done
 stage=$here/dist/.stage-$arch
 rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/apps" "$stage/data/launch" "$stage/data/user_launch" \
-	"$stage/boot/post-install" \
+	"$stage/boot/post-install" "$stage/boot/pre-uninstall" \
 	"$stage/data/deskbar/menu/Applications" \
 	"$stage/documentation/packages/$name"
 
@@ -128,6 +128,9 @@ cp "$here/packaging/tailscale.launch" "$stage/data/launch/tailscale"
 # Starts the service right after installing; the launch job alone would only
 # run it from the next boot on.
 install -m 0755 "$here/packaging/post-install.sh" "$stage/boot/post-install/rtailscale.sh"
+# Stops the service before the files go away, on removal and on an update
+# (whose new post-install script then starts it again).
+install -m 0755 "$here/packaging/pre-uninstall.sh" "$stage/boot/pre-uninstall/rtailscale.sh"
 cp "$here/packaging/rtailscale-tray.launch" "$stage/data/user_launch/rtailscale-tray"
 cp "$here"/README*.md "$here/LICENSE" "$stage/documentation/packages/$name/"
 chmod 0644 "$stage/data/launch/tailscale" "$stage/data/user_launch/rtailscale-tray" \
@@ -172,6 +175,9 @@ requires {
 }
 post-install-scripts {
 	"boot/post-install/rtailscale.sh"
+}
+pre-uninstall-scripts {
+	"boot/pre-uninstall/rtailscale.sh"
 }
 INFO
 

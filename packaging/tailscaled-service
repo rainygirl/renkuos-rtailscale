@@ -34,6 +34,12 @@
 #                    seconds: 5, 30, 60, 300 (shorter ones are for tests/)
 set -u
 
+# The package's post-install script starts this from package_daemon, whose
+# PATH has no /bin: the daemon then found no ifconfig, could not create its
+# TUN interface and fell back to userspace networking.
+PATH=/bin:/boot/system/bin:${PATH:-}
+export PATH
+
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 state_dir=${TS_STATE_DIR:-/boot/home/config/settings/tailscale}
 tun=${TS_TUN:-tun,userspace-networking}

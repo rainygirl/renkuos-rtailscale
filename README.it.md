@@ -88,6 +88,10 @@ pkgman uninstall renkuos_rtailscale
 
 Su x86 a 32 bit il pacchetto da rimuovere è `renkuos_rtailscale_x86`.
 
+Rimuovere o aggiornare il pacchetto ferma prima il servizio in esecuzione
+(un aggiornamento poi avvia quello nuovo), così nessun vecchio demone resta
+attivo fino al riavvio successivo.
+
 ## x86 a 32 bit
 
 Il pacchetto a 32 bit è `renkuos_rtailscale_x86`. Il demone e la CLI vengono da

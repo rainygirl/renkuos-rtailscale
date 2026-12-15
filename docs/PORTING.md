@@ -514,7 +514,17 @@ Not verified:
   `resolv.conf`, takes the interface down and removes an exit node's host
   routes. A daemon killed that way and started by hand, without the
   service, does the same when it next starts. `kill <team>` (SIGTERM)
-  remains the clean way to stop it.
+  remains the clean way to stop it. On RenkuOS/Haiku a shutdown begun by
+  SIGTERM or SIGINT that has not finished after 5 s, or a second signal,
+  ends the daemon at once; the goroutines are written to its log first,
+  and the service script's `--cleanup` restores the system as after
+  `kill -9`.
+- The package's pre-uninstall script stops the service (the launch job,
+  `tailscaled-service` or the 32-bit launcher, then any daemon from the
+  package's files: SIGTERM, SIGKILL after about 13 s) before its files go
+  away, on removal and on an update; the post-install script does the same
+  for a service left running by a revision that had no such script, then
+  starts the new one.
 - R Tailscale opens the sign-in link in the default browser. On the arm64
   test image WebPositive crashed while starting (inside WebKit's time zone
   setup, before loading anything). The link stays in the window with a

@@ -85,6 +85,10 @@ pkgman uninstall renkuos_rtailscale
 
 On 32-bit x86 the package to remove is `renkuos_rtailscale_x86`.
 
+Removing or updating the package stops the running service first (an update
+then starts the new one), so no old daemon is left running until the next
+boot.
+
 ## 32-bit x86
 
 The 32-bit package is `renkuos_rtailscale_x86`. Its daemon and CLI come from a

@@ -23,9 +23,10 @@ install.sh               dist/<arch>/를 ~/config/non-packaged에 설치
 patches/                 tailscale 소스에 대한 64비트용 변경
 patches/haiku/           TUN에서 IPv6를 위한 Haiku 네트워크 스택 수정 (패키지에 미포함)
 deps/                    의존성 세 개(wireguard-go, gvisor, pkg/sftp)에 대한 변경
-packaging/               tailscaled-service(데몬 실행 방식), launch 작업
-tools/make-hpkg.sh       설치 패키지 생성 (RenkuOS에서 실행)
-gui/                     네이티브 창 R Tailscale
+packaging/               tailscaled-service(데몬 실행과 유지 방식), launch 작업
+tools/make-hpkg.sh       설치 패키지 생성 (RenkuOS에서, 또는 Docker로)
+gui/                     네이티브 창 R Tailscale, gui/tray/는 Deskbar 트레이 아이콘
+tests/                   service-test.sh: 대역을 상대로 tailscaled-service 시험 (아무 호스트에서나)
 i386/                    32비트 x86 포트 (자체 README와 스크립트 포함)
 ```
 
@@ -280,11 +281,23 @@ gui/tools/cross-build.sh arm64        # 또는 Docker로 크로스 컴파일
 cp gui/dist/arm64/RTailscale dist/arm64/
 ```
 
-패키지는 RenkuOS에서 만듭니다.
+트레이 아이콘(Docker. 32비트 x86에서는 Deskbar가 gcc2 애드온만 읽으므로
+gcc2로 빌드합니다):
 
 ```sh
-tools/make-hpkg.sh
+gui/tray/cross-build.sh arm64         # arm64 | x86_64 | x86_gcc2
 ```
+
+패키지는 RenkuOS에서, 또는 같은 Docker 빌드 트리가 있는 곳에서 만듭니다.
+
+```sh
+tools/make-hpkg.sh                    # RenkuOS에서: 이 기기의 아키텍처
+REVISION=7 tools/make-hpkg.sh arm64
+```
+
+`sh tests/service-test.sh`는 `tailscaled-service`가 데몬을 유지하는 방식을
+아무 호스트에서나 시험합니다. 점점 늘어나는 간격의 재시작, 네트워크 변화,
+연결을 끊은 노드는 그대로 두기, 응답하지 않는 데몬 등입니다.
 
 ## 검증
 

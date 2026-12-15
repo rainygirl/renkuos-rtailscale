@@ -1,43 +1,59 @@
 #!/bin/sh
 # make-hpkg.sh - turn dist/<arch>/ into an installable package.
 #
-# Runs on RenkuOS/Haiku: the application's signature and icon are file
-# attributes, and only Haiku's own rc, xres and mimeset can attach them.
-#
-#   tools/make-hpkg.sh              # this machine's architecture
+#   tools/make-hpkg.sh              # this machine's architecture (on RenkuOS)
 #   tools/make-hpkg.sh arm64        # arm64 | x86_64 | x86_gcc2
 #
-# The package only holds files, so any Haiku machine can make the package of
-# any architecture.
+# On RenkuOS/Haiku it uses the system's rc, xres and package. Anywhere else it
+# uses the Linux builds of them in the arm64 RenkuOS build tree inside a local
+# Docker container (as gui/tray/cross-build.sh does). The package only holds
+# files, so either can make the package of any architecture.
 #
 # Expects, in dist/<arch>/:
-#   tailscale tailscaled tailscaled-service    from ./build.sh <arch>
-#   RTailscale                                 from gui/ (make, or tools/cross-build.sh)
+#   tailscale tailscaled                 from ./build.sh <arch>
+#   RTailscale                           from gui/ (make, or tools/cross-build.sh)
+#   RTailscaleTray                       from gui/tray/cross-build.sh <arch>
 # and for x86_gcc2 (32-bit), in dist/x86_gcc2/:
-#   tailscale tailscaled tailscale-haiku       from i386/install.sh
-#   RTailscale                                 from gui/tools/cross-build.sh x86
+#   tailscale tailscaled                 from i386/install.sh
+#   RTailscale                           from gui/tools/cross-build.sh x86
+#   RTailscaleTray                       from gui/tray/cross-build.sh x86_gcc2 (gcc2:
+#                                        Deskbar there only loads gcc2 add-ons)
+# The service scripts come from this checkout: packaging/tailscaled-service,
+# and for x86_gcc2 packaging/tailscaled-service-x86 and i386/scripts/run-native.sh
+# (installed as tailscale-haiku).
 #
 # Writes dist/renkuos_rtailscale-<version>-<revision>-<arch>.hpkg; the 32-bit
 # package is renkuos_rtailscale_x86, as R Tailscale there is built with the
 # secondary (x86) toolchain of the hybrid.
 #
 #   REVISION   package revision (default 1)
-#   PACKAGER   packager field (default "rainygirl")
+#   PACKAGER   packager field (default "RENKU <renku@localhost>")
 #   VENDOR     vendor field; it has to be the vendor of the repository the
-#              package goes into (default "RENKU" for arm64, else "rainygirl")
+#              package goes into (default "RENKU")
+#   ARM64_CONTAINER, ARM64_GENERATED   for the Docker route (default
+#              haiku-builder, /root/renku-arm64-work/generated.arm64)
 set -eu
 
 VERSION=1.102.0
 REVISION=${REVISION:-1}
+ARM64_CONTAINER=${ARM64_CONTAINER:-haiku-builder}
+ARM64_GENERATED=${ARM64_GENERATED:-/root/renku-arm64-work/generated.arm64}
 
 die() { echo "error: $*" >&2; exit 1; }
 
-[ "$(uname -s)" = Haiku ] || die "run this on RenkuOS/Haiku (it needs rc, xres, mimeset and package)"
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "$(uname -s)" = Haiku ]; then
+	native=1
+else
+	native=0
+	docker exec "$ARM64_CONTAINER" true 2>/dev/null \
+		|| die "not on RenkuOS/Haiku, and container $ARM64_CONTAINER is not running"
+fi
 
 if [ $# -ge 1 ]; then
 	arch=$1
 else
+	[ $native = 1 ] || die "pass the architecture: arm64, x86_64 or x86_gcc2"
 	case $(uname -m) in
 		aarch64|arm64) arch=arm64 ;;
 		x86_64) arch=x86_64 ;;
@@ -48,16 +64,15 @@ dist=$here/dist/$arch
 name=renkuos_rtailscale
 requires=haiku
 extra_provides=
+vendor=${VENDOR:-RENKU}
 case $arch in
-	arm64) vendor=${VENDOR:-RENKU}; files="tailscale tailscaled tailscaled-service RTailscale" ;;
-	x86_64) vendor=${VENDOR:-rainygirl}; files="tailscale tailscaled tailscaled-service RTailscale" ;;
+	arm64|x86_64) files="tailscale tailscaled RTailscale RTailscaleTray" ;;
 	x86_gcc2)
-		vendor=${VENDOR:-rainygirl}
 		name=renkuos_rtailscale_x86
 		requires="haiku
 	haiku_x86"
 		extra_provides="	cmd:tailscale_haiku = $VERSION"
-		files="tailscale tailscaled tailscale-haiku RTailscale"
+		files="tailscale tailscaled RTailscale RTailscaleTray"
 		;;
 	*) die "unknown architecture $arch: arm64, x86_64 or x86_gcc2" ;;
 esac
@@ -67,28 +82,52 @@ done
 
 stage=$here/dist/.stage-$arch
 rm -rf "$stage"
-mkdir -p "$stage/bin" "$stage/apps" "$stage/data/launch" \
+mkdir -p "$stage/bin" "$stage/apps" "$stage/data/launch" "$stage/data/user_launch" \
 	"$stage/data/deskbar/menu/Applications" \
 	"$stage/documentation/packages/$name"
 
+install -m 0755 "$dist/tailscale" "$dist/tailscaled" "$stage/bin/"
 if [ "$arch" = x86_gcc2 ]; then
-	install -m 0755 "$dist/tailscale" "$dist/tailscaled" "$dist/tailscale-haiku" "$stage/bin/"
+	install -m 0755 "$here/i386/scripts/run-native.sh" "$stage/bin/tailscale-haiku"
 	install -m 0755 "$here/packaging/tailscaled-service-x86" "$stage/bin/tailscaled-service"
 else
-	install -m 0755 "$dist/tailscale" "$dist/tailscaled" "$dist/tailscaled-service" "$stage/bin/"
+	install -m 0755 "$here/packaging/tailscaled-service" "$stage/bin/tailscaled-service"
 fi
 
-# The cross-built application has no resources yet.
-cp "$dist/RTailscale" "$stage/apps/RTailscale"
-chmod 0755 "$stage/apps/RTailscale"
-rc -o "$stage/RTailscale.rsrc" "$here/gui/RTailscale.rdef"
-xres -o "$stage/apps/RTailscale" "$stage/RTailscale.rsrc"
-rm -f "$stage/RTailscale.rsrc"
-mimeset -f "$stage/apps/RTailscale"
+# The cross-built programs may have no resources yet.
+install -m 0755 "$dist/RTailscale" "$stage/apps/RTailscale"
+install -m 0755 "$dist/RTailscaleTray" "$stage/apps/RTailscaleTray"
+if [ $native = 1 ]; then
+	rc -o "$stage/RTailscale.rsrc" "$here/gui/RTailscale.rdef"
+	xres -o "$stage/apps/RTailscale" "$stage/RTailscale.rsrc"
+	rc -o "$stage/RTailscaleTray.rsrc" "$here/gui/tray/RTailscaleTray.rdef"
+	xres -o "$stage/apps/RTailscaleTray" "$stage/RTailscaleTray.rsrc"
+	rm -f "$stage"/*.rsrc
+	mimeset -f "$stage/apps/RTailscale" "$stage/apps/RTailscaleTray"
+else
+	COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$here/gui" RTailscale.rdef tray/RTailscaleTray.rdef \
+		-C "$stage" apps/RTailscale apps/RTailscaleTray \
+		| docker exec -i "$ARM64_CONTAINER" sh -c "
+			set -e
+			W=/tmp/rtailscale-res-\$\$; mkdir -p \$W && cd \$W && tar xf -
+			T=$ARM64_GENERATED/objects/linux/arm64/release/tools
+			RC=\$T/rc/rc; [ -x \$RC ] || RC=\$T/rc
+			export LD_LIBRARY_PATH=$ARM64_GENERATED/objects/linux/lib
+			\$RC -o app.rsrc RTailscale.rdef >&2
+			\$T/xres -o apps/RTailscale app.rsrc >&2
+			\$RC -o tray.rsrc tray/RTailscaleTray.rdef >&2
+			\$T/xres -o apps/RTailscaleTray tray.rsrc >&2
+			tar cf - apps; cd /; rm -rf \$W" \
+		| tar xf - -C "$stage"
+	chmod 0755 "$stage/apps/RTailscale" "$stage/apps/RTailscaleTray"
+fi
 
 ln -s ../../../../apps/RTailscale "$stage/data/deskbar/menu/Applications/R Tailscale"
 cp "$here/packaging/tailscale.launch" "$stage/data/launch/tailscale"
+cp "$here/packaging/rtailscale-tray.launch" "$stage/data/user_launch/rtailscale-tray"
 cp "$here"/README*.md "$here/LICENSE" "$stage/documentation/packages/$name/"
+chmod 0644 "$stage/data/launch/tailscale" "$stage/data/user_launch/rtailscale-tray" \
+	"$stage/documentation/packages/$name"/*
 
 if [ "$arch" = x86_gcc2 ]; then
 	netdesc="tailscaled runs in userspace-networking mode and offers the tailnet to applications through a SOCKS5 proxy (127.0.0.1:1055) and an HTTP proxy (127.0.0.1:1056)"
@@ -100,9 +139,9 @@ cat > "$stage/.PackageInfo" <<INFO
 name		$name
 version		$VERSION-$REVISION
 architecture	$arch
-summary		"Tailscale for RenkuOS: the daemon, the CLI and the R Tailscale window"
-description	"An unofficial port of Tailscale $VERSION to RenkuOS/Haiku. $netdesc; the tailscale command is the usual CLI; R Tailscale is a native window that shows the connection state and the devices in the tailnet, signs in and out, and opens ssh to a device. Not affiliated with Tailscale Inc."
-packager	"${PACKAGER:-rainygirl}"
+summary		"Tailscale for RenkuOS: the daemon, the CLI, the R Tailscale window and a Deskbar tray icon"
+description	"An unofficial port of Tailscale $VERSION to RenkuOS/Haiku. $netdesc; the service is started at login, started again if it stops, and restarted when the network changes and the node does not follow; the tailscale command is the usual CLI; R Tailscale is a native window that shows the connection state and the devices in the tailnet, signs in and out, and opens ssh to a device; a Deskbar tray icon shows the state, this device's tailnet IP and name, and connects, disconnects, copies the IP and opens the admin console. Not affiliated with Tailscale Inc."
+packager	"${PACKAGER:-RENKU <renku@localhost>}"
 vendor		"$vendor"
 copyrights {
 	"2026 rainygirl"
@@ -121,6 +160,7 @@ provides {
 	cmd:tailscaled = $VERSION
 	cmd:tailscaled_service = $VERSION
 	app:RTailscale = $VERSION
+	app:RTailscaleTray = $VERSION
 $extra_provides
 }
 requires {
@@ -130,7 +170,20 @@ INFO
 
 out=$here/dist/$name-$VERSION-$REVISION-$arch.hpkg
 rm -f "$out"
-(cd "$stage" && package create -q "$out")
+if [ $native = 1 ]; then
+	(cd "$stage" && package create -q "$out")
+	package list "$out" | head -40
+else
+	remote=/tmp/rtailscale-hpkg.$$
+	docker exec "$ARM64_CONTAINER" mkdir -p "$remote/root"
+	COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - -C "$stage" . \
+		| docker exec -i "$ARM64_CONTAINER" tar xf - --no-same-owner -C "$remote/root"
+	docker exec "$ARM64_CONTAINER" sh -c "
+		export LD_LIBRARY_PATH=$ARM64_GENERATED/objects/linux/lib
+		P=$ARM64_GENERATED/objects/linux/arm64/release/tools/package/package
+		cd '$remote/root' && \$P create -q ../pkg.hpkg && \$P list ../pkg.hpkg | head -60"
+	docker cp "$ARM64_CONTAINER:$remote/pkg.hpkg" "$out"
+	docker exec "$ARM64_CONTAINER" rm -rf "$remote"
+fi
 rm -rf "$stage"
-package list "$out" | head -40
 echo "==> $out"

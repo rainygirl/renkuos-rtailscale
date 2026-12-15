@@ -23,9 +23,24 @@ network kit was built without TLS (RenkuOS arm64 images have it); use
 `http://` instead of `https://` in the address.
 
 The package installs `tailscale`, `tailscaled`, R Tailscale (in Deskbar ->
-Applications), and a launch job that starts the service at login. Right
-after installing, before the next login, R Tailscale starts the service
-itself.
+Applications), a Tailscale icon in the Deskbar tray, and a launch job that
+starts the service at login. Right after installing, before the next login,
+R Tailscale (or the tray icon's **Start service**) starts the service itself.
+
+The service is kept running: if the daemon stops it is started again, with
+growing waits while it keeps failing (one notification after five quick
+failures in a row), and when the network changes - Wi-Fi back, a new
+address - a node that does not follow by itself is restarted, which
+reconnects it. A node you disconnected stays disconnected.
+
+## Tray icon
+
+The icon next to the clock shows the state in its color: green connected,
+amber connecting, red logged out (sign-in needed), gray stopped. Its tooltip
+shows this device's tailnet IP, its name and the tailnet. Click it for
+**Connect**/**Disconnect**, **Copy IP**, **Open admin console**, and R
+Tailscale. **Remove from Deskbar** takes it away for good; run
+`RTailscaleTray` (in `/boot/system/apps`) to put it back.
 
 On arm64 and x86_64 the service uses a TUN interface: every program reaches
 the tailnet directly, and MagicDNS names resolve system-wide, for which the

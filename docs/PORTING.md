@@ -24,9 +24,10 @@ install.sh               install dist/<arch>/ into ~/config/non-packaged
 patches/                 the 64-bit change to the tailscale source
 patches/haiku/           a Haiku network stack fix for IPv6 on TUN (not shipped)
 deps/                    changes to three dependencies (wireguard-go, gvisor, pkg/sftp)
-packaging/               tailscaled-service (how the daemon is run), launch job
-tools/make-hpkg.sh       make the installable package, on RenkuOS
-gui/                     R Tailscale, the native window
+packaging/               tailscaled-service (how the daemon is run and kept running), launch jobs
+tools/make-hpkg.sh       make the installable package, on RenkuOS or with Docker
+gui/                     R Tailscale, the native window; gui/tray/ the Deskbar tray icon
+tests/                   service-test.sh: tailscaled-service against stand-ins, on any host
 i386/                    the 32-bit x86 port, with its own README and scripts
 ```
 
@@ -291,11 +292,23 @@ gui/tools/cross-build.sh arm64        # or cross-compile with Docker
 cp gui/dist/arm64/RTailscale dist/arm64/
 ```
 
-The package, on RenkuOS:
+The tray icon (Docker; on 32-bit x86 it is built with gcc2, as Deskbar there
+loads only gcc2 add-ons):
 
 ```sh
-tools/make-hpkg.sh
+gui/tray/cross-build.sh arm64         # arm64 | x86_64 | x86_gcc2
 ```
+
+The package, on RenkuOS, or elsewhere with the same Docker build trees:
+
+```sh
+tools/make-hpkg.sh                    # on RenkuOS: this machine's architecture
+REVISION=7 tools/make-hpkg.sh arm64
+```
+
+`sh tests/service-test.sh` checks, on any host, how `tailscaled-service`
+keeps the daemon going: restarts with growing waits, network changes, a
+disconnected node left alone, a daemon that stops answering.
 
 ## Verified
 

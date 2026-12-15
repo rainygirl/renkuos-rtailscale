@@ -23,8 +23,25 @@ Tailscale を RenkuOS(Haiku)に移植した非公式ポートです。`tailscale
 あります)。アドレスの `https://` を `http://` に置き換えてください。
 
 パッケージは `tailscale`、`tailscaled`、R Tailscale(Deskbar -> Applications)、
-ログイン時にサービスを起動する launch ジョブをインストールします。
-インストール直後、次のログインまでは R Tailscale がサービスを起動します。
+Deskbar トレイの Tailscale アイコン、ログイン時にサービスを起動する launch
+ジョブをインストールします。インストール直後、次のログインまでは
+R Tailscale(またはトレイアイコンの **Start service**)がサービスを起動します。
+
+サービスは動き続けるように見守られます。デーモンが止まると再び起動し、
+失敗が続く間は待ち時間を少しずつ延ばします(続けて 5 回すぐに失敗すると
+通知を 1 回出します)。ネットワークが変わったとき(Wi-Fi の再接続や
+アドレスの変更など)に自分で追従しなかったノードは、再起動して接続し直します。
+自分で切断したノードは切断されたままです。
+
+## トレイアイコン
+
+時計の隣のアイコンは色で状態を示します。緑は接続済み、黄色は接続中、
+赤はログアウト(サインインが必要)、灰色は停止です。ツールチップには
+このデバイスの tailnet IP、名前、tailnet が表示されます。クリックすると
+**Connect**/**Disconnect**、**Copy IP**、**Open admin console**、R Tailscale
+を開く項目があります。**Remove from Deskbar** で取り除くと、それ以降は
+表示されません。元に戻すには `/boot/system/apps` の `RTailscaleTray` を
+実行してください。
 
 arm64 と x86_64 では、サービスは TUN インターフェースを使います。すべての
 プログラムが tailnet に直接接続でき、MagicDNS の名前がシステム全体で

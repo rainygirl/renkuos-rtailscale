@@ -178,6 +178,21 @@ else
 	: > "$patch_stamp"
 fi
 
+# Signals. The runtime imported "sigaction" and "sigprocmask" unversioned,
+# which libroot resolves to its LIBROOT_BASE versions, the BeOS-compatible
+# ones: they read a BeOS struct sigaction, and the handler is called
+# BeOS-style, with the registers copied onto the stack and no siginfo. The
+# Go handler then read a null siginfo, so ANY signal (SIGCHLD, SIGTERM,
+# SIGWINCH...) killed the process with a segmentation fault - which made
+# os/exec unusable (the child's SIGCHLD), and with it ifconfig and route,
+# the TUN interface and Tailscale SSH. This imports __sigaction and
+# __sigprocmask, and takes the standard SA_SIGINFO frame. Applied on its own
+# so that a cache prepared by an earlier build.sh gets it too.
+if ! grep -q '__sigaction' "$go_root/src/runtime/os2_haiku.go"; then
+	git -C "$go_root" apply --check "$script_dir/go-haiku386-signals.patch"
+	git -C "$go_root" apply "$script_dir/go-haiku386-signals.patch"
+fi
+
 if [ -n "${GO_BOOTSTRAP:-}" ]; then
 	bootstrap_root=$GO_BOOTSTRAP
 elif [ "$host_os" != Haiku ]; then
@@ -200,11 +215,27 @@ export GOPATH=$go_path
 export GOCACHE=$go_cache
 export GOTOOLCHAIN=local
 
+# wireguard-go: build tags, and tun/tun_haiku.go, the TUN device (the same
+# patch as the 64-bit build's deps/wireguard-go-haiku.patch).
 (cd "$repo_dir" && "$go" mod download github.com/tailscale/wireguard-go)
 wireguard_dir=$(cd "$repo_dir" && "$go" list -m -f '{{.Dir}}' github.com/tailscale/wireguard-go)
-if ! grep -q 'tamago || haiku' "$wireguard_dir/rwcancel/rwcancel_stub.go"; then
+if [ ! -f "$wireguard_dir/tun/tun_haiku.go" ]; then
+	if grep -q 'tamago || haiku' "$wireguard_dir/rwcancel/rwcancel_stub.go"; then
+		echo "error: $wireguard_dir has an older Haiku patch (no TUN device)" >&2
+		echo "use a fresh HAIKU32_CACHE" >&2
+		exit 1
+	fi
 	chmod -R u+w "$wireguard_dir"
 	TMPDIR=$tmp_dir patch -d "$wireguard_dir" -p1 < "$script_dir/wireguard-go-haiku.patch"
+	"$go" clean -cache
+fi
+
+# pkg/sftp: build tags, for the SFTP subsystem of Tailscale SSH.
+(cd "$repo_dir" && "$go" mod download github.com/pkg/sftp)
+sftp_dir=$(cd "$repo_dir" && "$go" list -m -f '{{.Dir}}' github.com/pkg/sftp)
+if ! grep -q '|| haiku$' "$sftp_dir/ls_unix.go"; then
+	chmod -R u+w "$sftp_dir"
+	TMPDIR=$tmp_dir patch -d "$sftp_dir" -p1 < "$script_dir/sftp-haiku.patch"
 	"$go" clean -cache
 fi
 
@@ -215,16 +246,28 @@ if ! grep -q 'Keep this small for the 32-bit Haiku port' "$gvisor_dir/pkg/tcpip/
 	TMPDIR=$tmp_dir patch -d "$gvisor_dir" -p1 < "$script_dir/gvisor-haiku386.patch"
 	"$go" clean -cache
 fi
-daemon_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus)
-cli_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus)
+# The same feature sets as the 64-bit build: for the daemon, what a TUN
+# interface needs (osrouter: addresses and routes; dns: MagicDNS through the
+# system resolver), the Tailscale SSH server, and subnet routes and exit
+# nodes, advertised and used.
+routing=advertiseroutes,advertiseexitnode,useroutes,useexitnode
+daemon_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus,osrouter,dns,ssh,$routing)
+cli_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus,$routing)
+
+# Without these the binaries report "<version>-dev<date>-t<commit>-dirty".
+base_version=$(cat "$repo_dir/VERSION.txt")
+commit=$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || echo unknown)
+stamps="-X tailscale.com/version.longStamp=$base_version-renkuos \
+-X tailscale.com/version.shortStamp=$base_version \
+-X tailscale.com/version.gitCommitStamp=$commit"
 
 (
 	cd "$repo_dir"
 	CGO_ENABLED=0 GOOS=haiku GOARCH=386 "$go" build \
-		-trimpath -ldflags='-s -w' -tags="$daemon_tags" \
+		-trimpath -ldflags="-s -w $stamps" -tags="$daemon_tags" \
 		-o "$OUTPUT/tailscaled" ./cmd/tailscaled
 	CGO_ENABLED=0 GOOS=haiku GOARCH=386 "$go" build \
-		-trimpath -ldflags='-s -w' -tags="$cli_tags" \
+		-trimpath -ldflags="-s -w $stamps" -tags="$cli_tags" \
 		-o "$OUTPUT/tailscale" ./cmd/tailscale
 )
 

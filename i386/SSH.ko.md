@@ -7,7 +7,7 @@
 
 HaikuOS에서 `tailscaled`는 **userspace networking** 모드로 동작합니다. TUN 장치가 없으므로 운영체제의 트래픽을 라우팅하지 않습니다. 즉 HaikuOS에서 그냥 `ssh myserver`를 실행하면 평소 네트워크로 나갈 뿐 tailnet에는 닿지 않습니다. tailscaled를 *거쳐 가는* 프로그램만 tailnet 주소에 도달합니다.
 
-통로는 ssh의 `ProxyCommand`로 쓰는 `tailscale nc`입니다. ssh는 자신의 stdin/stdout으로 대화하고, `tailscale nc`가 데몬의 다이얼러로 목적지에 연결하며, 연결은 tailnet을 타고 갑니다. 이 포트가 쓰는 유일한 데이터 경로인 DERP를 경유합니다.
+통로는 ssh의 `ProxyCommand`로 쓰는 `tailscale nc`입니다. ssh는 자신의 stdin/stdout으로 대화하고, `tailscale nc`가 데몬의 다이얼러로 목적지에 연결하며, 연결은 tailnet을 타고 갑니다. 직접 경로가 있으면 UDP로 바로 가고, 없으면 DERP를 경유합니다(리비전 6까지는 DERP가 이 포트의 유일한 데이터 경로였습니다).
 
 ```
 ssh -- stdin/stdout -- tailscale nc -- tailscaled -- DERP -- 피어 -- 목적지 호스트
@@ -40,7 +40,7 @@ ssh -o ProxyCommand="env GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 \
 
 - **`GOMAXPROCS=1`** — CLI용입니다. Go 런타임이 `main` 실행 전에 읽으므로 반드시 환경변수로 줘야 합니다. 기본값이면 이 짧게 사는 프로세스가 시작 중에 자주 멈춥니다.
 - **`GODEBUG=asyncpreemptoff=1`** — 같은 이유입니다.
-- **`ConnectTimeout=45`** — 피어와의 WireGuard 세션이 만료된 뒤 첫 연결은 DERP 위에서 핸드셰이크를 다시 해야 하고, 이 하드웨어에서 10~15초 걸립니다. 20초로는 매번 집니다. 그래서 유휴 후 첫 시도가 실패하고 두 번째가 성공하는데, 불안정해 보이지만 실제로는 타임아웃이 짧았던 것뿐입니다.
+- **`ConnectTimeout=45`** — 피어와의 WireGuard 세션이 만료된 뒤 첫 연결은 DERP 위에서 핸드셰이크를 다시 해야 할 수 있고, 이 하드웨어에서 10~15초 걸립니다. 20초로는 매번 집니다. 그래서 유휴 후 첫 시도가 실패하고 두 번째가 성공하는데, 불안정해 보이지만 실제로는 타임아웃이 짧았던 것뿐입니다.
 - **`ServerAliveCountMax=3`** (간격 10초) — 중간에 조용해진 세션은 회복되지 않습니다. 30초에 실패하고 재시도하는 편이 1분을 기다리는 것보다 낫습니다.
 
 ## 이름 대신 주소를 쓰세요

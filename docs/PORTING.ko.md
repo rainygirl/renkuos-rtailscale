@@ -13,7 +13,7 @@ Tailscale Inc.와는 관계가 없습니다.
 | --- | --- | --- |
 | arm64 | `patches/` + `build.sh`, Go는 [renkuos-golang](https://github.com/rainygirl/renkuos-golang) | RenkuOS arm64에서 빌드하고 실행함 ([검증](#검증) 참고) |
 | x86_64 | 같은 `patches/` + `build.sh`, Go는 [korli/go](https://github.com/korli/go) | `build.sh x86_64`로 빌드해 Haiku x86_64에서 실행, tailnet 로그인까지 확인([검증](#검증) 참고). RenkuOS x86_64에서는 실행하지 않음 |
-| x86 (32비트) | [`i386/`](../i386/), 별도의 훨씬 큰 포트 | R Tailscale과 함께 `renkuos_rtailscale_x86`으로 패키징. 리비전 6부터 64비트 포트의 TUN 인터페이스, Tailscale SSH, 서브넷 라우트, exit node를 갖춤. QEMU의 RenkuOS x86_gcc2에서 로그인 전까지 실행([검증](#검증) 참고) |
+| x86 (32비트) | [`i386/`](../i386/), 별도의 훨씬 큰 포트 | R Tailscale과 함께 `renkuos_rtailscale_x86`으로 패키징. 리비전 6부터 64비트 포트의 TUN 인터페이스, Tailscale SSH, 서브넷 라우트, exit node를 갖춤. 리비전 7부터 직접(UDP) 연결과 netcheck도 동작. QEMU의 RenkuOS x86_gcc2에서 로그인 전까지 실행([검증](#검증) 참고) |
 
 ## 구성
 
@@ -103,12 +103,21 @@ Tailscale SSH와 라우트도 없었습니다. 걸림돌은 두 가지였고, �
   패치에는 크기와 오프셋을 포인터 크기에 맞춘 이 파일들이 들어 있고, 알림
   포트는 `read_port`로 읽습니다.
 
+리비전 6까지는 32비트 데몬이 피어에 DERP 릴레이로만 닿았습니다. 이 포트는 Go
+런타임에 제대로 동작하는 네트워크 폴러가 없어 소켓마다 OS 스레드를 하나씩
+붙잡던 시절에 만들어졌고, 그래서 tailscale 패치가 `wgengine/magicsock`의
+UDP를 모두 꺼 두었습니다. 연결은 늘 "TCP 443 전용" 모드였고, WireGuard 바인드는
+UDP 수신 루프를 열지 않았으며, 데몬의 netcheck는 탐색 없이 DERP 지역 하나를
+정해 주는 고정된 보고로 바뀌어 있었습니다. 그 뒤 소켓이 제대로 동작하는 폴러에
+올라갔으므로(`go-haiku386-netpoll.patch`, `go-haiku386-sockets.patch`) 리비전
+7은 이 세 가지 변경을 빼고, `magicsock`은 64비트에서처럼 다시 업스트림
+그대로입니다. IPv4와 IPv6 UDP 소켓, STUN과 netcheck, 직접 연결이 동작하고
+DERP는 대체 경로입니다. `tailscale netcheck` 명령은 원래 바뀐 적이 없고 역시
+동작합니다. 포트 매핑(NAT-PMP, PCP, UPnP)은 어느 아키텍처에도 들어 있지
+않습니다.
+
 32비트 x86에서 여전히 다른 점입니다.
 
-- WireGuard 트래픽은 DERP 릴레이로만 오갑니다. 32비트 포트는 네트워크 폴러를
-  믿을 수 없던 시절 UDP와 netcheck를 꺼 두었고, 이것은 그대로입니다. 직접
-  연결이 없으므로 다른 기기에 닿는 것은 느리지만, 네트워크가 UDP를 막아도
-  상관없습니다.
 - 실행기 `tailscale-haiku`는 여전히 `GOMAXPROCS=1`로 데몬을 띄우고, 시작이
   멈추면 다시 시작합니다. 다만 이제 `tailscale up`을 실행하지 않습니다(그
   명령이 `--ssh`, exit node, `--accept-dns` 같은 설정을 덮어썼습니다). 64비트에서처럼
@@ -522,6 +531,21 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
   내려감. `pkgman uninstall`도 같은 방식으로 6초 안에 둘 다 멈추고,
   `resolv.conf`와 라우팅 테이블을 그대로 둠
 
+32비트 패키지 리비전 7, 같은 이미지와 QEMU 기기(QEMU의 사용자 모드 NAT)에서,
+로그인하지 않은 상태이며 서비스는 전처럼 `GOMAXPROCS=1`입니다.
+
+- 데몬이 UDP 소켓(IPv4와 IPv6, `netstat`에 나옴)을 열고, 그 소켓으로 보낸
+  프레임이 도착함(`TS_DEBUG_DISCO=1`로 로그에 남음)
+- `tailscale netcheck`: `UDP: true`, 공인 IPv4 주소와 포트,
+  `IPv6: no, but OS has support`, 가장 가까운 DERP는 Tokyo, 15개 지역의 지연
+  시간(가장 먼 지역들은 netcheck 시간 제한 안에 값이 나오지 않음)
+- 실행 중인 서비스에 netcheck를 20번 연달아 실행하는 동안 두 소켓에 쓰레기
+  데이터와 disco 모양의 UDP 데이터그램 80,000개를 보냄: 20번 모두
+  `UDP: true`. 이후 5분 동안 데몬은 같은 팀, 같은 스레드 수였고, 데몬 로그와
+  시스템 어디에도 panic, fatal error, debug_server 보고가 없음
+- `pkgman uninstall`이 8초 안에 서비스를 멈췄고, UDP 수신 루프 둘 다 끝났으며,
+  `tun/0`은 내려가고 `resolv.conf`는 그대로임
+
 확인하지 않은 내용입니다.
 
 - **TUN 모드에서**: 연결 중의 DHCP 갱신, 잠자기 후 깨어남, 서브넷 라우트
@@ -530,9 +554,11 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
 - 이 패키지로 서브넷 라우트나 exit node를 **제공**하는 것(관리자 승인이 필요함)
 
 - **x86_64에서**: R Tailscale의 SSH와 IP 복사 버튼, 들어오는 연결
-- **32비트에서**: 로그인 링크 이후의 모든 것. 로그인, TUN 트래픽, MagicDNS,
+- **32비트에서**: 로그인 링크 이후의 모든 것. 로그인, TUN 트래픽, 피어와의
+  직접 연결(그리고 컨트롤 서버의 DERP 맵이 있어야만 도는 데몬 자체의 netcheck와
+  STUN), MagicDNS,
   Tailscale SSH 세션, 서브넷 라우트, exit node, 네트워크 변화. i386 포트 자체는
-  로그인된 기기에서 userspace 모드로 개발했습니다(`i386/` 참고). 리비전 6은
+  로그인된 기기에서 userspace 모드로 개발했습니다(`i386/` 참고). 리비전 6과 7은
   실제 하드웨어가 아니라 QEMU에서만 실행했습니다
 - **arm64에서 `/system`에 설치된 패키지의 launch 작업**: x86_64와
   `~/config/packages`의 패키지로는 동작을 확인했습니다.

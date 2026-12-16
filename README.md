@@ -97,8 +97,9 @@ The 32-bit package is `renkuos_rtailscale_x86`. Its daemon and CLI come from a
 separate, much larger port with its own launcher (`tailscale-haiku`), build
 instructions and notes: see [`i386/`](i386/). Since revision 6 it has what
 the 64-bit packages have: the TUN interface, the Tailscale SSH server, subnet
-routes and exit nodes. It reaches other devices through DERP relays only,
-never directly, which is slower but works on any network.
+routes and exit nodes. Since revision 7 it also connects to other devices
+directly over UDP, as the 64-bit packages do, and uses DERP relays only
+where a direct path cannot be found.
 
 ## AI disclosure
 

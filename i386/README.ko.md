@@ -87,7 +87,7 @@ cd tailscale && git checkout v1.102.0
 
 ## 다른 머신에 접속하기
 
-런처는 TUN 인터페이스를 먼저 요청합니다(`--tun=tun,userspace-networking`, `TS_TUN`으로 바꿀 수 있음). Haiku의 터널 드라이버는 x86_gcc2 이미지에도 들어 있습니다. 그러면 시스템에 tailnet의 모든 기기로 가는 경로가 생기고 MagicDNS 이름이 풀리므로, `ping`과 `ssh`가 바로 닿고 다른 기기도 이 기기에 닿습니다. TUN 인터페이스, 라우터, `resolv.conf`, 네트워크 감시, Tailscale SSH, 서브넷 라우트와 exit node는 64비트 포트의 것입니다. 32비트 x86을 위해 무엇을 바꿨고 무엇이 여전히 다른지(WireGuard는 DERP 릴레이로만)는 [docs/PORTING.ko.md](../docs/PORTING.ko.md#32비트-x86)를 보세요.
+런처는 TUN 인터페이스를 먼저 요청합니다(`--tun=tun,userspace-networking`, `TS_TUN`으로 바꿀 수 있음). Haiku의 터널 드라이버는 x86_gcc2 이미지에도 들어 있습니다. 그러면 시스템에 tailnet의 모든 기기로 가는 경로가 생기고 MagicDNS 이름이 풀리므로, `ping`과 `ssh`가 바로 닿고 다른 기기도 이 기기에 닿습니다. TUN 인터페이스, 라우터, `resolv.conf`, 네트워크 감시, Tailscale SSH, 서브넷 라우트와 exit node는 64비트 포트의 것입니다. 32비트 x86을 위해 무엇을 바꿨고 무엇이 여전히 다른지는 [docs/PORTING.ko.md](../docs/PORTING.ko.md#32비트-x86)를 보세요. 패키지 리비전 7부터는 데몬이 64비트에서처럼 피어와 UDP로 직접 연결하고(STUN, netcheck, 직접 WireGuard 경로) DERP 릴레이는 대체 경로로만 씁니다. 리비전 6까지는 DERP만 썼습니다.
 
 터널 드라이버가 없으면 데몬은 userspace networking으로 전환하며, 이때는 운영체제의 트래픽을 라우팅하지 않습니다. 그럴 때는 ssh의 `ProxyCommand`로 `tailscale nc`를 사용하세요. [SSH.ko.md](SSH.ko.md)에 필수 옵션과 그 이유, 이름이 해석되지 않는 이유, 복사해 쓸 수 있는 재시도 래퍼가 정리돼 있습니다.
 

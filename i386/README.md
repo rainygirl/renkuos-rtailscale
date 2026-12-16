@@ -111,8 +111,10 @@ MagicDNS names, so `ping` and `ssh` reach them directly, and other devices
 reach this machine. The TUN interface, the router, `resolv.conf`, the
 network monitor, Tailscale SSH, subnet routes and exit nodes are the 64-bit
 port's; see [docs/PORTING.md](../docs/PORTING.md#32-bit-x86) for what had
-to change for 32-bit x86 and what stays different (WireGuard through DERP
-relays only).
+to change for 32-bit x86 and what stays different. Since revision 7 of the
+package the daemon also connects to peers directly over UDP (STUN,
+netcheck, direct WireGuard paths), with DERP relays as the fallback, as on
+64-bit; up to revision 6 it used DERP only.
 
 Without the tunnel driver the daemon falls back to userspace networking,
 which does not route the operating system's traffic. Then use

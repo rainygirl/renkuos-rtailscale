@@ -13,8 +13,9 @@ the tailnet. Only programs that go *through* tailscaled reach tailnet addresses.
 
 The way through is `tailscale nc` as ssh's `ProxyCommand`. ssh talks to its
 stdin/stdout, `tailscale nc` dials the destination with the daemon's own dialer,
-and the connection travels the tailnet - including over DERP, which is the only
-data path this port uses.
+and the connection travels the tailnet - directly over UDP where a direct
+path exists, otherwise over DERP (up to revision 6, DERP was the only data
+path this port used).
 
 ```
 ssh -- stdin/stdout -- tailscale nc -- tailscaled -- DERP -- peer -- target host
@@ -52,7 +53,7 @@ Four details in there are not cosmetic:
   wedges on startup often enough to matter.
 - **`GODEBUG=asyncpreemptoff=1`**, for the same reason.
 - **`ConnectTimeout=45`.** After the WireGuard session with the peer expires, the
-  first connection has to redo the handshake over DERP, which takes 10-15s on
+  first connection may have to redo the handshake over DERP, which takes 10-15s on
   this hardware. A 20s budget loses that race every time, so the first attempt
   after an idle period fails and the second succeeds - which looks like
   flakiness but is not.

@@ -14,7 +14,7 @@ what was changed and why.
 | --- | --- | --- |
 | arm64 | `patches/` + `build.sh`, Go from [renkuos-golang](https://github.com/rainygirl/renkuos-golang) | built and run on RenkuOS arm64 (see [Verified](#verified)) |
 | x86_64 | the same `patches/` + `build.sh`, Go from [korli/go](https://github.com/korli/go) | built with `build.sh x86_64` and run on Haiku x86_64, signed in to a tailnet (see [Verified](#verified)); not run on RenkuOS x86_64 |
-| x86 (32-bit) | [`i386/`](../i386/), a separate and much larger port | packaged with R Tailscale as `renkuos_rtailscale_x86`; since revision 6 with the TUN interface, Tailscale SSH, subnet routes and exit nodes of the 64-bit port; run up to sign-in on RenkuOS x86_gcc2 under QEMU (see [Verified](#verified)) |
+| x86 (32-bit) | [`i386/`](../i386/), a separate and much larger port | packaged with R Tailscale as `renkuos_rtailscale_x86`; since revision 6 with the TUN interface, Tailscale SSH, subnet routes and exit nodes of the 64-bit port, since revision 7 with direct (UDP) connections and netcheck; run up to sign-in on RenkuOS x86_gcc2 under QEMU (see [Verified](#verified)) |
 
 ## Layout
 
@@ -106,12 +106,22 @@ and both are fixed in revision 6:
   words. The 32-bit patch has those files with sizes and offsets that follow
   the pointer size, and reads the notification port with `read_port`.
 
+Up to revision 6 the 32-bit daemon also reached its peers through DERP
+relays only. The port had been written when its Go runtime had no working
+network poller and every socket blocked an OS thread, so its tailscale
+patch turned all UDP off in `wgengine/magicsock`: the connection was
+always in "TCP 443 only" mode, the WireGuard bind opened no UDP receive
+loops, and the daemon's netcheck was replaced by a fixed report that named
+one DERP region without probing. Sockets have been on a working poller
+since (`go-haiku386-netpoll.patch`, `go-haiku386-sockets.patch`), so
+revision 7 drops those three changes and `magicsock` is upstream's again,
+as on 64-bit: UDP sockets for IPv4 and IPv6, STUN and netcheck, and direct
+connections, with DERP as the fallback. The `tailscale netcheck` command
+was never changed and works too. Port mapping (NAT-PMP, PCP, UPnP) is not
+built in on any architecture.
+
 What stays different on 32-bit x86:
 
-- WireGuard traffic goes through DERP relays only. The 32-bit port turned
-  UDP and netcheck off while its network poller could not be trusted, and
-  that is unchanged: no direct connections, so peers are slower to reach,
-  but nothing depends on the network letting UDP through.
 - The launcher, `tailscale-haiku`, still runs the daemon with `GOMAXPROCS=1`
   and restarts a start that wedges. It no longer runs `tailscale up` (which
   overwrote preferences such as `--ssh`, an exit node or `--accept-dns`):
@@ -556,6 +566,22 @@ the VAIO P build) under QEMU (`-cpu n270 -smp 1`), not signed in:
   4 s, `tun/0` is down; `pkgman uninstall` stops both the same way within
   6 s, and leaves `resolv.conf` and the routing table as they were
 
+Revision 7 of the 32-bit package, the same image and QEMU machine (QEMU's
+user-mode NAT), not signed in, the service at `GOMAXPROCS=1` as before:
+
+- the daemon opens its UDP sockets (IPv4 and IPv6, seen in `netstat`), and
+  frames sent to them arrive (logged with `TS_DEBUG_DISCO=1`)
+- `tailscale netcheck`: `UDP: true`, the public IPv4 address and port,
+  `IPv6: no, but OS has support`, nearest DERP Tokyo, latencies for 15
+  regions (the farthest ones gave none within netcheck's time limit)
+- 20 netchecks in a row against the running service, while 80,000 junk and
+  disco-looking UDP datagrams were sent to its two sockets: 20 of 20 said
+  `UDP: true`; the daemon was the same team with the same thread count for
+  the next 5 minutes, and neither its log nor the system shows a panic, a
+  fatal error or a debug_server report
+- `pkgman uninstall` stopped the service in 8 s, both UDP receive loops
+  ended, `tun/0` was down and `resolv.conf` unchanged
+
 Not verified:
 
 - **in TUN mode**: a DHCP renewal while connected, a machine that sleeps
@@ -569,10 +595,11 @@ Not verified:
 - **on x86_64**: R Tailscale's SSH and Copy IP buttons, and inbound
   connections
 - **on 32-bit**: anything past the sign-in link: signed in, TUN traffic,
-  MagicDNS, Tailscale SSH sessions, subnet routes, an exit node, a network
+  direct connections to peers (and the daemon's own netcheck and STUN,
+  which run only with a DERP map from the control server), MagicDNS, Tailscale SSH sessions, subnet routes, an exit node, a network
   change. The i386 port itself was developed on a signed-in machine, in
-  userspace mode (see `i386/`); revision 6 was run under QEMU only, not
-  on real hardware
+  userspace mode (see `i386/`); revisions 6 and 7 were run under QEMU
+  only, not on real hardware
 - **the launch job of a package in `/system` on arm64**: seen working on
   x86_64 and for a package in `~/config/packages`
 - serve/funnel, Taildrop and the other features the minimal build omits

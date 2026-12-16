@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+# Started by the package's post-install script from package_daemon, whose
+# PATH has no /bin: the daemon then finds no ifconfig and route, cannot
+# create its TUN interface and falls back to userspace networking.
+PATH=/bin:/boot/system/bin:${PATH:-}
+export PATH
+
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 state_dir=${TS_STATE_DIR:-/boot/home/config/settings/tailscale}
 socket=${TS_SOCKET:-$state_dir/tailscaled.sock}
@@ -9,6 +15,12 @@ ready_file=$state_dir/tailscaled.ready
 pid_file=$state_dir/tailscaled.pid
 log_file=${TS_LOG_FILE:-$state_dir/err.log}
 startup_timeout=${TS_STARTUP_TIMEOUT:-60}
+# The daemon asks for a TUN interface first ("tun": the first free tun/<n>),
+# so every program reaches the tailnet through the system's own network
+# stack and MagicDNS names resolve everywhere; where the image has no tunnel
+# driver it falls back to userspace networking, and then only the proxies
+# lead to the tailnet. "userspace-networking" alone never touches the system.
+tun=${TS_TUN:-tun,userspace-networking}
 
 # Disable Go's signal-based async preemption for every tailscale binary we
 # launch. On the Haiku/386 Go runtime async preemption is BROKEN: the signal
@@ -94,6 +106,78 @@ kill_all_tailscaled()
 	done
 }
 
+# In TUN mode the daemon puts its own resolver into the system's resolv.conf,
+# its routes into the routing table and, with an exit node, host routes for
+# its own traffic. Stopped with SIGTERM it puts all of that back itself; a
+# daemon killed with kill -9 (which this launcher does to one that wedged)
+# restores nothing. "tailscaled --cleanup" does: it puts resolv.conf back,
+# takes the interface down and removes the recorded host routes. Only ever
+# run with no daemon alive. The runtime can wedge here as anywhere, so it
+# gets 20 s.
+cleanup_system() {
+	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 "$script_dir/tailscaled" --cleanup \
+		--tun="$tun" --socket="$socket" --statedir="$state_dir" \
+		>>"$state_dir/cleanup.log" 2>&1 &
+	cleanup_pid=$!
+	cleanup_waited=0
+	while kill -0 "$cleanup_pid" 2>/dev/null && [ "$cleanup_waited" -lt 20 ]; do
+		sleep 1
+		cleanup_waited=$((cleanup_waited + 1))
+	done
+	if kill -0 "$cleanup_pid" 2>/dev/null; then
+		kill -9 "$cleanup_pid" 2>/dev/null || true
+	fi
+	wait "$cleanup_pid" 2>/dev/null || true
+}
+
+# start_daemon <socks port> <http port>: start tailscaled in the background,
+# its pid in daemon_pid and the pid file.
+start_daemon() {
+	# GOMAXPROCS=1 for the daemon too. On Haiku/386 the runtime's cross-M
+	# wakeup is unreliable, and with the default (2 P here) startup wedges
+	# constantly: on a freshly booted box, GOMAXPROCS=1 gives ready in ~1s,
+	# Running, and a DERP connection within ~6s, where the default sits at
+	# "connecting to derp-N" or a control TLS handshake forever with the CPU
+	# idle. Single-P costs some parallelism but this hardware is a 1.33GHz
+	# Atom anyway.
+	#
+	# The backend starts by itself with the saved preferences (earlier
+	# versions deferred that to a "tailscale up" run by this launcher, which
+	# overwrote preferences such as --ssh, an exit node or --accept-dns).
+	# The readiness marker is written once it has started and the LocalAPI
+	# has it.
+	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 TS_HAIKU_READY_FILE="$ready_file" \
+		"$script_dir/tailscaled" \
+		--tun="$tun" \
+		--socket="$socket" \
+		--state="$state" \
+		--statedir="$state_dir" \
+		--socks5-server=127.0.0.1:$1 \
+		--outbound-http-proxy-listen=127.0.0.1:$2 >"$log_file" 2>&1 &
+	daemon_pid=$!
+	printf '%s\n' "$daemon_pid" > "$pid_file"
+}
+
+# stop_daemon_gracefully: SIGTERM, which in TUN mode restores resolv.conf and
+# the routes; the daemon exits on its own within 5 s of it even if its
+# shutdown gets stuck. SIGKILL only after that, and then --cleanup.
+stop_daemon_gracefully() {
+	[ -n "$daemon_pid" ] || return 0
+	kill "$daemon_pid" 2>/dev/null || true
+	graceful=0
+	while kill -0 "$daemon_pid" 2>/dev/null && [ "$graceful" -lt 10 ]; do
+		sleep 1
+		graceful=$((graceful + 1))
+	done
+	if kill -0 "$daemon_pid" 2>/dev/null; then
+		kill -9 "$daemon_pid" 2>/dev/null || true
+		sleep 1
+	fi
+	daemon_pid=""
+	kill_all_tailscaled
+	cleanup_system
+}
+
 if [ "${1:-}" = stop ]; then
 	# A launcher that is still watching the daemon would start it again: stop
 	# it first (its trap stops its daemon too).
@@ -117,24 +201,26 @@ if [ "${1:-}" = stop ]; then
 		kill_all_tailscaled
 	fi
 	rm -f "$socket" "$ready_file" "$pid_file"
+	cleanup_system
 	exit 0
 fi
 
 # --- Supervision ------------------------------------------------------------
 #
-# Once the node is Running, this launcher stays with it (TS_SUPERVISE=0 turns
-# that off and just waits for the daemon, as before):
+# Once the node has settled (Running, waiting for a sign-in, or disconnected
+# on purpose), this launcher stays with it (TS_SUPERVISE=0 turns that off and
+# just waits for the daemon, as before):
 #
-#  - a daemon that exits is started again; a launch that never gets the node
-#    Running is tried again. The waits grow 5 s, 10 s, ... up to 5 minutes
+#  - a daemon that exits is started again; a launch whose node never gets
+#    past Starting is tried again. The waits grow 5 s, 10 s, ... up to 5 minutes
 #    while the failures come quickly, and after 5 of them in a row there is one
 #    notification;
 #  - the network is looked at every 5 s (the addresses of the interfaces that
 #    are up and have a link, from ifconfig). This port's daemon does not
 #    follow a change of address by itself, so once the network has settled on
 #    an address other than the one the node came up with, the daemon is
-#    restarted and "up" run again - unless the user disconnected (Stopped) or
-#    the node needs a sign-in;
+#    restarted - unless the user disconnected (Stopped) or the node needs a
+#    sign-in;
 #  - a daemon whose LocalAPI does not answer 3 checks in a row (2 minutes
 #    apart) is restarted.
 #
@@ -191,9 +277,7 @@ daemon_answers() {
 # counts as a quick failure (then the wait grows), 0 for a deliberate restart.
 restart_launcher() {
 	echo "$1; starting again" >&2
-	if [ -n "$daemon_pid" ]; then
-		stop_pid "$daemon_pid"
-	fi
+	stop_daemon_gracefully
 	kill_all_tailscaled
 	daemon_pid=""
 	rm -f "$socket" "$ready_file" "$pid_file"
@@ -267,6 +351,9 @@ elif [ -z "$old_pid" ] && [ -S "$socket" ]; then
 	exit 1
 fi
 rm -f "$socket" "$ready_file" "$pid_file"
+# A daemon of an earlier run that was killed may have left resolv.conf, the
+# TUN interface and routes behind.
+cleanup_system
 
 # The experimental Haiku/386 Go runtime has a flaky scheduler that
 # intermittently wedges one of the many goroutines spun up during startup
@@ -275,7 +362,7 @@ rm -f "$socket" "$ready_file" "$pid_file"
 # process does not recover, but a fresh start usually gets past it, so we
 # start the daemon under a bounded retry loop: give each attempt a short
 # window to signal readiness and, if it wedges, kill it and try again.
-attempt_timeout=${TS_ATTEMPT_TIMEOUT:-18}
+attempt_timeout=${TS_ATTEMPT_TIMEOUT:-30}
 max_attempts=${TS_MAX_ATTEMPTS:-8}
 # Base proxy ports. On the Haiku/386 kernel a daemon that has already bound its
 # SOCKS5/HTTP proxy ports and is then killed (because it wedged during startup)
@@ -290,8 +377,8 @@ http_port=$base_http
 
 daemon_pid=""
 # Ensure a wedged/lingering daemon is always cleaned up on exit or interrupt.
-trap 'if [ -n "$daemon_pid" ]; then kill "$daemon_pid" 2>/dev/null || true; sleep 1; kill -9 "$daemon_pid" 2>/dev/null || true; fi; rm -f "$socket" "$ready_file" "$pid_file"; trap - EXIT; exit 130' INT TERM
-trap 'if [ -n "$daemon_pid" ]; then kill "$daemon_pid" 2>/dev/null || true; fi; rm -f "$socket" "$ready_file" "$pid_file"' EXIT
+trap 'trap - EXIT INT TERM; stop_daemon_gracefully; rm -f "$socket" "$ready_file" "$pid_file"; exit 130' INT TERM
+trap 'if [ -n "$daemon_pid" ]; then stop_daemon_gracefully; fi; rm -f "$socket" "$ready_file" "$pid_file"' EXIT
 
 ready=0
 attempt=1
@@ -304,20 +391,7 @@ while [ "$attempt" -le "$max_attempts" ]; do
 	socks_port=$((base_socks + (attempt - 1) * 2))
 	http_port=$((base_http + (attempt - 1) * 2))
 	: > "$log_file"
-	# GOMAXPROCS=1 for the daemon too. On Haiku/386 the runtime's cross-M wakeup
-	# is unreliable, and with the default (2 P here) startup wedges constantly:
-	# on a freshly booted box, GOMAXPROCS=1 gives ready in ~1s, Running, and a
-	# DERP connection within ~6s, where the default sits at "connecting to
-	# derp-N" or a control TLS handshake forever with the CPU idle. Single-P
-	# costs some parallelism but this hardware is a 1.33GHz Atom anyway.
-	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 TS_HAIKU_READY_FILE="$ready_file" TS_HAIKU_DEFER_START=1 "$script_dir/tailscaled" \
-		--tun=userspace-networking \
-		--socket="$socket" \
-		--state="$state" \
-		--socks5-server=127.0.0.1:$socks_port \
-		--outbound-http-proxy-listen=127.0.0.1:$http_port >"$log_file" 2>&1 &
-	daemon_pid=$!
-	printf '%s\n' "$daemon_pid" > "$pid_file"
+	start_daemon "$socks_port" "$http_port"
 	echo "Starting tailscaled (attempt ${attempt}/${max_attempts}, pid $daemon_pid, socks=$socks_port http=$http_port)..."
 
 	tries=0
@@ -347,6 +421,7 @@ while [ "$attempt" -le "$max_attempts" ]; do
 	kill -9 "$daemon_pid" 2>/dev/null || true
 	kill_all_tailscaled
 	daemon_pid=""
+	cleanup_system
 	sleep 3
 	attempt=$((attempt + 1))
 done
@@ -446,7 +521,6 @@ run_up() {
 	while [ "$j" -le "$up_attempts" ]; do
 		before=$(count_log "control: doLogin\|Switching ipn state")
 		GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 "$script_dir/tailscale" --socket="$socket" up "$@" \
-			--accept-dns=false --accept-routes=true \
 			>"$state_dir/tailscale-cli.out" 2>&1 &
 		up_pid=$!
 		w=0
@@ -524,43 +598,42 @@ wait_for_running() {
 	return 1
 }
 
-# Bring the node all the way to Running, restarting the daemon if the backend
-# stalls at Starting. Restarting is the only known remedy: the stall is inside
-# the daemon's own start path, so retrying `up` against the same daemon does not
-# help.
+# The backend starts by itself (see start_daemon) and settles in Running, in
+# NeedsLogin or NeedsMachineAuth (signing in is done from R Tailscale or with
+# "tailscale up", which no longer happens here), or in Stopped (disconnected
+# on purpose). One that stalls at Starting is restarted: the stall is inside
+# the daemon's own start path, so nothing short of a restart helps. Measured
+# on hardware: a start either reaches Running in about 4-6s or never does.
+wait_for_settled() {
+	w=0
+	while [ "$w" -lt "${TS_RUNNING_TIMEOUT:-60}" ]; do
+		case $(logged_state) in
+			Running|NeedsLogin|NeedsMachineAuth|Stopped) return 0 ;;
+		esac
+		kill -0 "$daemon_pid" 2>/dev/null || return 1
+		sleep 2
+		w=$((w + 2))
+	done
+	return 1
+}
+
 cycles=${TS_START_CYCLES:-5}
 cycle=1
-running=0
+settled=0
 while [ "$cycle" -le "$cycles" ]; do
-	if [ -n "${TS_AUTH_KEY:-}" ]; then
+	if [ "$cycle" -eq 1 ] && [ -n "${TS_AUTH_KEY:-}" ]; then
 		run_up --auth-key="$TS_AUTH_KEY"
-	else
-		if [ "$cycle" -eq 1 ]; then
-			echo "Opening Tailscale authentication..."
-		fi
-		run_up
 	fi
-	if wait_for_running; then
-		running=1
+	if wait_for_settled; then
+		settled=1
 		break
 	fi
-	echo "backend reached Starting but not Running (cycle ${cycle}/${cycles}); restarting tailscaled..." >&2
-	kill "$daemon_pid" 2>/dev/null || true
-	sleep 1
-	kill -9 "$daemon_pid" 2>/dev/null || true
-	kill_all_tailscaled
-	daemon_pid=""
+	echo "backend did not get past Starting (cycle ${cycle}/${cycles}); restarting tailscaled..." >&2
+	stop_daemon_gracefully
 	sleep 3
 	rm -f "$socket" "$ready_file"
 	: > "$log_file"
-	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 TS_HAIKU_READY_FILE="$ready_file" TS_HAIKU_DEFER_START=1 "$script_dir/tailscaled" \
-		--tun=userspace-networking \
-		--socket="$socket" \
-		--state="$state" \
-		--socks5-server=127.0.0.1:$socks_port \
-		--outbound-http-proxy-listen=127.0.0.1:$http_port >"$log_file" 2>&1 &
-	daemon_pid=$!
-	printf '%s\n' "$daemon_pid" > "$pid_file"
+	start_daemon "$socks_port" "$http_port"
 	tries=0
 	while [ "$tries" -lt "$attempt_timeout" ]; do
 		[ -f "$ready_file" ] && [ -S "$socket" ] && break
@@ -571,12 +644,33 @@ while [ "$cycle" -le "$cycles" ]; do
 	cycle=$((cycle + 1))
 done
 
-if [ "$running" -ne 1 ]; then
+if [ "$settled" -ne 1 ]; then
 	echo "Nothing that goes through the tailnet will work; see $log_file." >&2
-	startup_failed "the node never reached Running after $cycles cycles"
+	startup_failed "the node never got past Starting after $cycles cycles"
 fi
 
-echo "Tailscale is running."
+# Launchers before revision 6 of the package ran "tailscale up
+# --accept-dns=false" at every start, which userspace networking needed. With
+# a TUN interface MagicDNS works system-wide, so a node signed in through
+# such a launcher gets the default back, once.
+dns_marker=$state_dir/x86-accept-dns-restored
+if [ ! -f "$dns_marker" ] && [ "$(logged_state)" != NeedsLogin ]; then
+	if run_tailscale_cli set --accept-dns=true; then
+		: > "$dns_marker"
+	fi
+elif [ ! -f "$dns_marker" ]; then
+	# Signed out: whoever signs in next gets the default anyway.
+	: > "$dns_marker"
+fi
+
+state_now=$(logged_state)
+case $state_now in
+	NeedsLogin|NeedsMachineAuth)
+		echo "Tailscale is not signed in: sign in from R Tailscale, or run \"tailscale up\"." ;;
+	Stopped)
+		echo "Tailscale is disconnected (tailscale up connects it)." ;;
+esac
+echo "Tailscale is ${state_now}."
 echo "SOCKS5 proxy: 127.0.0.1:$socks_port"
 echo "HTTP proxy:   127.0.0.1:$http_port"
 echo "Leave this terminal open; press Ctrl+C to stop tailscaled."

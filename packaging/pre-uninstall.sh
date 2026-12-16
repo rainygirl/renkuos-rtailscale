@@ -155,18 +155,20 @@ if ! wait_gone 5 $pids; then
 fi
 
 # The 32-bit launcher shows the CLI's output with a "tail -f", which the
-# launcher, stopped, leaves behind.
-for t in $(teams_running "tail -n +1 -f $state_dir/tailscale-cli.out"); do
+# launcher, stopped, leaves behind. ps cuts long command lines short (the
+# file name did not fit), so only the start is matched.
+for t in $(teams_running "tail -n +1 -f $state_dir/"); do
 	kill -TERM "$t" 2>/dev/null
 done
 
 # A daemon killed with SIGKILL restores nothing, and neither does a
 # supervisor killed before it could; --cleanup puts resolv.conf back and
-# takes the TUN interface down, as tailscaled-service does after a daemon
-# that died (64-bit only, and only with no daemon left that owns them).
-if [ $killed = 1 ] && [ -x "$bin/tailscaled" ] && [ ! -x "$bin/tailscale-haiku" ] \
+# takes the TUN interface down, as tailscaled-service (and on 32-bit x86 the
+# launcher) does after a daemon that died; only with no daemon left that
+# owns them. The 32-bit runtime wants a single P.
+if [ $killed = 1 ] && [ -x "$bin/tailscaled" ] \
 	&& [ -z "$(teams_running "bin/tailscaled ")" ]; then
-	"$bin/tailscaled" --cleanup --tun=tun,userspace-networking \
+	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 "$bin/tailscaled" --cleanup --tun=tun,userspace-networking \
 		--socket="$state_dir/tailscaled.sock" --statedir="$state_dir" >/dev/null 2>&1 &
 	cpid=$!
 	wait_gone 10 $cpid || kill -KILL $cpid 2>/dev/null

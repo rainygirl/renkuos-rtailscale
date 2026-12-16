@@ -1,11 +1,17 @@
 #!/bin/sh
 # tailscaled-service for the 32-bit package. On 32-bit x86 the daemon is not
 # started directly: the i386 port's launcher (tailscale-haiku, see i386/)
-# restarts it until a start succeeds, then runs "tailscale up", waits for the
-# node to be Running, and then keeps it running. The launch job, R Tailscale's
+# restarts it until a start succeeds (with a TUN interface where the image
+# has the tunnel driver, userspace networking otherwise), waits for the node
+# to settle (Running, or waiting for a sign-in), and then keeps it running. The launch job, R Tailscale's
 # "Start service" button and the tray icon call this name on every
 # architecture; a second start while a launcher runs exits at once.
 set -eu
+# The package's post-install script starts this from package_daemon, whose
+# PATH has no /bin: the daemon then found no ifconfig, could not create its
+# TUN interface and fell back to userspace networking.
+PATH=/bin:/boot/system/bin:${PATH:-}
+export PATH
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 state_dir=${TS_STATE_DIR:-/boot/home/config/settings/tailscale}
 mkdir -p "$state_dir"

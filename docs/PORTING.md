@@ -215,7 +215,7 @@ The machine can offer routes to its LAN, or all of the internet, to the
 tailnet, and can send its own internet traffic through another device:
 
 ```sh
-tailscale set --advertise-routes=192.168.1.0/24   # then approve in the admin console
+tailscale set --advertise-routes=192.0.2.0/24   # then approve in the admin console
 tailscale set --advertise-exit-node               # likewise
 tailscale set --exit-node=<device>                # use another device; no approval needed
 tailscale set --exit-node=                        # stop using it

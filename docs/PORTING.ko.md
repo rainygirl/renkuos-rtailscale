@@ -209,7 +209,7 @@ Linux와 다른 점입니다.
 인터넷 트래픽을 다른 기기로 보낼 수도 있습니다.
 
 ```sh
-tailscale set --advertise-routes=192.168.1.0/24   # 그다음 관리 콘솔에서 승인
+tailscale set --advertise-routes=192.0.2.0/24   # 그다음 관리 콘솔에서 승인
 tailscale set --advertise-exit-node               # 마찬가지
 tailscale set --exit-node=<기기>                  # 다른 기기를 사용, 승인 불필요
 tailscale set --exit-node=                        # 사용 중지

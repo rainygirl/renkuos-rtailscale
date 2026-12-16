@@ -4129,7 +4129,7 @@ index 0000000..27d4684
 +
 +func isTerminal(fd uintptr) bool { return isatty.IsTerminal(fd) }
 diff --git a/wgengine/magicsock/derp.go b/wgengine/magicsock/derp.go
-index 214c61f..f02529b 100644
+index 214c61f..4018d9d 100644
 --- a/wgengine/magicsock/derp.go
 +++ b/wgengine/magicsock/derp.go
 @@ -12,6 +12,7 @@
@@ -4208,96 +4208,11 @@ index 214c61f..f02529b 100644
  	return true
  }
  
-@@ -788,6 +814,9 @@ func (c *Conn) SendDERPPacketTo(dstKey key.NodePublic, regionID int, pkt []byte)
- // to only using TCP port 443 outbound. If true, no UDP is allowed,
- // no STUN checks are performend, etc.
- func (c *Conn) SetOnlyTCP443(v bool) {
-+	if runtime.GOOS == "haiku" {
-+		v = true
-+	}
- 	c.onlyTCP443.Store(v)
- }
- 
 diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
-index 16e988c..6acfcf6 100644
+index 16e988c..ce2428e 100644
 --- a/wgengine/magicsock/magicsock.go
 +++ b/wgengine/magicsock/magicsock.go
-@@ -605,6 +605,9 @@ func newConn(logf logger.Logf) *Conn {
- 	}}
- 	c.muCond = sync.NewCond(&c.mu)
- 	c.networkUp.Store(true) // assume up until told otherwise
-+	if runtime.GOOS == "haiku" {
-+		c.onlyTCP443.Store(true)
-+	}
- 	return c
- }
- 
-@@ -1039,20 +1042,50 @@ func (c *Conn) updateNetInfo(ctx context.Context) (*netcheck.Report, error) {
- 		return new(netcheck.Report), nil
- 	}
- 
--	report, err := c.netChecker.GetReport(ctx, dm, &netcheck.GetReportOpts{
--		// Pass information about the last time that we received a
--		// frame from a DERP server to our netchecker to help avoid
--		// flapping the home region while there's still active
--		// communication.
--		//
--		// NOTE(andrew-d): I don't love that we're depending on the
--		// health package here, but I'd rather do that and not store
--		// the exact same state in two different places.
--		GetLastDERPActivity: c.health.GetDERPRegionReceivedTime,
--		OnlyTCP443:          c.onlyTCP443.Load(),
--	})
--	if err != nil {
--		return nil, err
-+	var report *netcheck.Report
-+	if runtime.GOOS == "haiku" {
-+		// Haiku/386 currently uses blocking sockets because its Go runtime
-+		// netpoller is unavailable. A full netcheck fans out UDP, HTTPS, and
-+		// ICMP probes across every DERP region, consuming OS threads and
-+		// causing a high-CPU retry storm. Operate in DERP-only mode and pick a
-+		// stable relay without probing. Prefer Tokyo when present because the
-+		// native x86 port is currently tested in that region.
-+		preferredDERP := 0
-+		for id, region := range dm.Regions {
-+			if region.RegionCode == "tok" && !region.Avoid {
-+				preferredDERP = id
-+				break
-+			}
-+		}
-+		if preferredDERP == 0 {
-+			preferredDERP = c.pickDERPFallback()
-+		}
-+		c.logf("magicsock: Haiku netcheck disabled; using DERP-only mode with derp-%d", preferredDERP)
-+		report = &netcheck.Report{
-+			Now:             time.Now(),
-+			IPv4:            true,
-+			IPv4CanSend:     true,
-+			PreferredDERP:   preferredDERP,
-+			RegionLatency:   map[int]time.Duration{preferredDERP: 0},
-+			RegionV4Latency: map[int]time.Duration{preferredDERP: 0},
-+		}
-+	} else {
-+		var err error
-+		report, err = c.netChecker.GetReport(ctx, dm, &netcheck.GetReportOpts{
-+			// Pass information about the last time that we received a
-+			// frame from a DERP server to our netchecker to help avoid
-+			// flapping the home region while there's still active
-+			// communication.
-+			//
-+			// NOTE(andrew-d): I don't love that we're depending on the
-+			// health package here, but I'd rather do that and not store
-+			// the exact same state in two different places.
-+			GetLastDERPActivity: c.health.GetDERPRegionReceivedTime,
-+			OnlyTCP443:          c.onlyTCP443.Load(),
-+		})
-+		if err != nil {
-+			return nil, err
-+		}
- 	}
- 
- 	c.lastNetCheckReport.Store(report)
-@@ -2757,12 +2790,14 @@ func (c *Conn) SetPreferredPort(port uint16) {
+@@ -2757,12 +2757,14 @@ func (c *Conn) SetPreferredPort(port uint16) {
  // recreated when needed.
  func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
  	c.mu.Lock()
@@ -4313,7 +4228,7 @@ index 16e988c..6acfcf6 100644
  	c.privateKey = newKey
  	c.havePrivateKey.Store(!newKey.IsZero())
  
-@@ -2775,7 +2810,15 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
+@@ -2775,7 +2777,15 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
  	if oldKey.IsZero() {
  		c.everHadKey = true
  		c.logf("magicsock: SetPrivateKey called (init)")
@@ -4330,7 +4245,7 @@ index 16e988c..6acfcf6 100644
  	} else if newKey.IsZero() {
  		c.logf("magicsock: SetPrivateKey called (zeroed)")
  		c.closeAllDerpLocked("zero-private-key")
-@@ -2789,7 +2832,11 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
+@@ -2789,7 +2799,11 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
  	// Key changed. Close existing DERP connections and reconnect to home.
  	if c.myDerp != 0 && !newKey.IsZero() {
  		c.logf("magicsock: private key changed, reconnecting to home derp-%d", c.myDerp)
@@ -4343,7 +4258,7 @@ index 16e988c..6acfcf6 100644
  	}
  
  	if newKey.IsZero() {
-@@ -2798,6 +2845,13 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
+@@ -2798,6 +2812,13 @@ func (c *Conn) SetPrivateKey(privateKey key.NodePrivate) error {
  		})
  	}
  
@@ -4357,18 +4272,6 @@ index 16e988c..6acfcf6 100644
  	return nil
  }
  
-@@ -3500,7 +3554,10 @@ func (c *connBind) Open(ignoredPort uint16) ([]conn.ReceiveFunc, uint16, error)
- 	}
- 	c.closed = false
- 	fns := []conn.ReceiveFunc{c.receiveIPv4(), c.receiveIPv6(), c.receiveDERP}
--	if runtime.GOOS == "js" {
-+	if runtime.GOOS == "js" || runtime.GOOS == "haiku" {
-+		// Haiku/386 runs in DERP-only mode while runtime netpoll is
-+		// unavailable. Starting blocking UDP receive functions here consumes
-+		// the OS threads needed by LocalAPI and control connections.
- 		fns = []conn.ReceiveFunc{c.receiveDERP}
- 	}
- 	// TODO: Combine receiveIPv4 and receiveIPv6 and receiveIP into a single
 diff --git a/wgengine/magicsock/rebinding_conn.go b/wgengine/magicsock/rebinding_conn.go
 index c361a6b..d5723c0 100644
 --- a/wgengine/magicsock/rebinding_conn.go

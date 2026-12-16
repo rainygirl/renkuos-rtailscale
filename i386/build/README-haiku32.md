@@ -23,9 +23,13 @@ Without an auth key, start the launcher and run the printed `tailscale up`
 command in another Terminal. The local SOCKS5 proxy listens on
 `127.0.0.1:1055`; the HTTP proxy listens on `127.0.0.1:1056`.
 
-This first native port deliberately uses Tailscale's userspace networking
-mode. It does not install a Haiku kernel TUN driver or change Haiku's system
-routes. Applications can use `ALL_PROXY=socks5://127.0.0.1:1055`.
+The launcher asks for a TUN interface first and falls back to Tailscale's
+userspace networking mode where Haiku's tunnel driver is missing
+(`TS_TUN=userspace-networking` forces that mode). The driver is part of
+Haiku, nothing is installed for it; with it the daemon sets the interface's
+address, the tailnet routes and `resolv.conf`, and puts them back when it
+stops. In userspace mode applications can use
+`ALL_PROXY=socks5://127.0.0.1:1055`.
 
 `make haiku32` uses the bundled native binaries and needs neither QEMU nor a Go
 compiler or network connection. Developers can set `HAIKU32_REBUILD=1` to

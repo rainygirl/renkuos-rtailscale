@@ -1,5 +1,10 @@
 # HaikuOS에서 tailnet 호스트에 SSH 접속하기
 
+> `renkuos_rtailscale_x86` 패키지 리비전 6부터는 터널 드라이버가 있으면 데몬이
+> TUN 인터페이스를 쓰므로, 그냥 `ssh user@host`로 tailnet에 닿습니다. 아래 내용은
+> userspace networking 모드, 곧 드라이버가 없을 때의 대체 동작,
+> `TS_TUN=userspace-networking`, 또는 이전 리비전에 해당합니다.
+
 HaikuOS에서 `tailscaled`는 **userspace networking** 모드로 동작합니다. TUN 장치가 없으므로 운영체제의 트래픽을 라우팅하지 않습니다. 즉 HaikuOS에서 그냥 `ssh myserver`를 실행하면 평소 네트워크로 나갈 뿐 tailnet에는 닿지 않습니다. tailscaled를 *거쳐 가는* 프로그램만 tailnet 주소에 도달합니다.
 
 통로는 ssh의 `ProxyCommand`로 쓰는 `tailscale nc`입니다. ssh는 자신의 stdin/stdout으로 대화하고, `tailscale nc`가 데몬의 다이얼러로 목적지에 연결하며, 연결은 tailnet을 타고 갑니다. 이 포트가 쓰는 유일한 데이터 경로인 DERP를 경유합니다.

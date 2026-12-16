@@ -1,5 +1,11 @@
 # SSH to a tailnet host from HaikuOS
 
+> Since revision 6 of the `renkuos_rtailscale_x86` package the daemon uses a
+> TUN interface wherever the tunnel driver is present, and then a plain
+> `ssh user@host` reaches the tailnet. What follows is for the userspace
+> networking mode: the fallback without the driver, `TS_TUN=userspace-networking`,
+> or earlier revisions.
+
 On HaikuOS, `tailscaled` runs in **userspace networking** mode. There is no TUN
 device, so it does not route the operating system's traffic: a plain
 `ssh myserver` from HaikuOS goes out over your normal network and never touches

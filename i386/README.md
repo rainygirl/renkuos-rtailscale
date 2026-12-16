@@ -15,7 +15,7 @@ Korean version of this document: [README.ko.md](README.ko.md).
 install.sh               cross-build on Linux/macOS, install on HaikuOS
 apply.sh                 apply the port to a tailscale checkout
 patches/                 changes to the tailscale source
-go-runtime/              changes to the Go toolchain (and gvisor, wireguard-go)
+go-runtime/              changes to the Go toolchain (and gvisor, wireguard-go, pkg/sftp)
 build/                   build.sh, Makefile - build for haiku/386
 scripts/                 run-native.sh (the launcher)
 testdata/                lockstress.go - reproducer for the scheduler hang
@@ -74,10 +74,14 @@ which installs into `~/config/non-packaged/bin`:
 | --- | --- |
 | `tailscaled` | the daemon |
 | `tailscale` | the CLI |
-| `tailscale-haiku` | launcher: starts the daemon, runs `up`, waits for Running, then keeps it running |
+| `tailscale-haiku` | launcher: starts the daemon, waits for the node to settle, then keeps it running |
 
-Start it with `tailscale-haiku` and leave it running; it prints the
-authentication URL on first use. It then stays with the daemon: a daemon that
+Start it with `tailscale-haiku` and leave it running. The backend starts
+with the saved preferences by itself; sign in with `tailscale up` (or R
+Tailscale's **Sign in**), which the launcher itself no longer runs: it used
+to, with `--accept-dns=false`, and that overwrote preferences such as
+`--ssh` or an exit node. `TS_AUTH_KEY` in its environment still runs
+`tailscale up --auth-key` once. It then stays with the daemon: a daemon that
 exits, or stops answering, is started again (with growing waits while that
 keeps happening), and so is one whose network address has changed, as this
 port's daemon does not follow that by itself - unless the node was
@@ -100,10 +104,21 @@ leaving you with a half-applied tree; override with `HAIKU386_FORCE=1`.
 
 ## Reaching other machines
 
-`tailscaled` runs in userspace-networking mode: there is no TUN device, so it
-does not route the operating system's traffic. Use `tailscale nc` as an ssh
-`ProxyCommand`. [SSH.md](SSH.md) covers that - the options that are not
-optional, why names do not resolve, and a retry wrapper you can copy.
+The launcher asks for a TUN interface first (`--tun=tun,userspace-networking`,
+`TS_TUN` overrides it): Haiku's tunnel driver is in the x86_gcc2 images too.
+With it the system has a route to every device of the tailnet and resolves
+MagicDNS names, so `ping` and `ssh` reach them directly, and other devices
+reach this machine. The TUN interface, the router, `resolv.conf`, the
+network monitor, Tailscale SSH, subnet routes and exit nodes are the 64-bit
+port's; see [docs/PORTING.md](../docs/PORTING.md#32-bit-x86) for what had
+to change for 32-bit x86 and what stays different (WireGuard through DERP
+relays only).
+
+Without the tunnel driver the daemon falls back to userspace networking,
+which does not route the operating system's traffic. Then use
+`tailscale nc` as an ssh `ProxyCommand`. [SSH.md](SSH.md) covers that - the
+options that are not optional, why names do not resolve, and a retry
+wrapper you can copy.
 
 ## What the Go runtime patches fix
 
@@ -113,11 +128,12 @@ The base port is korli's `haiku/386` work. On top of it:
 | --- | --- |
 | `go-haiku386.patch` | the base port (fetched separately by `build.sh`) |
 | `go-haiku386-netpoll.patch` | a working `poll(2)` netpoller: readiness for accept/connect/read/write, and no lock held across `poll()` |
-| `go-haiku386-preempt.patch` | async preemption. HaikuOS's signal wrapper passes the register set inline on the stack, not a `ucontext` pointer, so the stock `sigtramp` read garbage |
+| `go-haiku386-preempt.patch` | async preemption: `sigtramp` keeps the registers the signal wrapper relies on. Its other half (the registers read from the stack) is replaced by the signals patch |
 | `go-haiku386-sockets.patch` | put sockets on the netpoller at all. Without this every socket deadline in the tree was silently inert |
 | `go-haiku386-osyield.patch` | **the startup hang.** `osyield()` passed `snooze()`'s 64-bit `bigtime_t` as one 32-bit word, so the high half was stack garbage and the "yield" could sleep effectively forever - inside `lock2`'s spin phase, holding a P |
 | `go-haiku386-mmap.patch` | same defect class in `mmap`'s `off_t`; latent, since the runtime only maps anonymously |
 | `go-haiku386-semacreate.patch` | create each m's semaphore at m-creation instead of inside the first `lock2`, so no libc allocation happens in a runtime critical section |
+| `go-haiku386-signals.patch` | **any signal crashed the process.** `sigaction` imported unversioned binds to libroot's BeOS-compatible version, which calls the handler BeOS-style (registers on the stack, no siginfo); Go's handler read a null siginfo. SIGCHLD made `os/exec` unusable, so no `ifconfig`, no TUN, no SSH. Imports `__sigaction`/`__sigprocmask` and takes the SA_SIGINFO frame |
 | `go-haiku386-diag.patch.txt` | opt-in diagnostics, not applied by `build.sh` - makes `sysmon` dump the scheduler's state when nothing has been scheduled for N seconds |
 
 The `osyield` one is the interesting bug. Symptom: the process froze before
@@ -136,10 +152,16 @@ two argument words on 386.** Audit new `sysvicall` calls for it.
 ## What the tailscale patch does
 
 HaikuOS support across the daemon and CLI: platform files (`paths`, `safesocket`,
-`util/prompt`, `net/tstun`), HaikuOS-specific handling in the LocalAPI server and
+`util/prompt`), HaikuOS-specific handling in the LocalAPI server and
 client, DERP and control-plane timeouts, and a userspace-networking setup that
 works without a TUN device. `haiku32/README.md` (installed by `apply.sh`) has
 the details.
+
+On top of that, the Haiku files of the 64-bit patch (`../patches/`): the
+router, `resolv.conf`, the network monitor, Tailscale SSH, subnets and exit
+nodes in netstack, the bypass routes for an exit node, and SIGTERM always
+ending the daemon - with the structure sizes and offsets of
+`net/netmon` made to follow the pointer size, as 32-bit x86 needs.
 
 Known rough edges:
 
@@ -147,7 +169,8 @@ Known rough edges:
   launcher. That predates the `osyield` fix and has not been re-evaluated since.
 - A failed ssh attempt can leave a `tailscale nc` process behind, and each one
   burns about a fifth of a core. Reap them; see SSH.md.
-- No inbound support: Tailscale SSH and serving are untested here.
+- Tailscale SSH sessions, subnet routes and exit nodes have not been tried
+  on a signed-in 32-bit machine yet; serving is not built in.
 
 ## Licensing
 

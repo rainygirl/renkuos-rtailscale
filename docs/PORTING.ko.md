@@ -13,7 +13,7 @@ Tailscale Inc.와는 관계가 없습니다.
 | --- | --- | --- |
 | arm64 | `patches/` + `build.sh`, Go는 [renkuos-golang](https://github.com/rainygirl/renkuos-golang) | RenkuOS arm64에서 빌드하고 실행함 ([검증](#검증) 참고) |
 | x86_64 | 같은 `patches/` + `build.sh`, Go는 [korli/go](https://github.com/korli/go) | `build.sh x86_64`로 빌드해 Haiku x86_64에서 실행, tailnet 로그인까지 확인([검증](#검증) 참고). RenkuOS x86_64에서는 실행하지 않음 |
-| x86 (32비트) | [`i386/`](../i386/), 별도의 훨씬 큰 포트 | 포트는 그대로이며, R Tailscale과 함께 `renkuos_rtailscale_x86`으로 패키징해 Haiku x86_gcc2에서 로그인 전까지 실행 |
+| x86 (32비트) | [`i386/`](../i386/), 별도의 훨씬 큰 포트 | R Tailscale과 함께 `renkuos_rtailscale_x86`으로 패키징. 리비전 6부터 64비트 포트의 TUN 인터페이스, Tailscale SSH, 서브넷 라우트, exit node를 갖춤. QEMU의 RenkuOS x86_gcc2에서 로그인 전까지 실행([검증](#검증) 참고) |
 
 ## 구성
 
@@ -39,7 +39,8 @@ i386/                    32비트 x86 포트 (자체 README와 스크립트 포�
 
 64비트 Go 포트에는 이런 결함이 없으므로 그 코드를 가져오지 않았습니다.
 64비트 패치는 39개 파일에 약 1,500줄을 더하며, Haiku 자체가 요구하는 것만
-합니다.
+합니다(아래 표). `renkuos_rtailscale_x86` 리비전 6부터는 32비트 패치도 자체
+변경 위에 이것을 모두 담고 있습니다. [32비트 x86](#32비트-x86)을 보세요.
 
 | 변경 | 이유 |
 | --- | --- |
@@ -78,6 +79,44 @@ import로 합칩니다.
 `patches/haiku/haiku-tun-ipv6.patch`는 빌드에 쓰이지 않습니다. Haiku 자체에
 대한 변경입니다. [IPv6](#ipv6)를 보세요.
 
+### 32비트 x86
+
+리비전 5까지 32비트 패키지는 데몬을 userspace-networking 모드로만 실행했고,
+Tailscale SSH와 라우트도 없었습니다. 걸림돌은 두 가지였고, 리비전 6에서 둘 다
+고쳤습니다.
+
+- **32비트 Go 프로그램은 시그널을 받으면 무조건 죽었습니다.** 런타임이
+  `sigaction`을 버전 없이 가져왔는데, libroot는 버전 없는 참조를
+  `LIBROOT_BASE` 버전, 곧 BeOS 호환판에 연결합니다. 이 함수는 Go의 struct
+  sigaction을 BeOS 배치로 읽고, 핸들러를 BeOS 방식으로(레지스터를 스택에
+  복사해 넣고 siginfo 없이) 부릅니다. 그래서 Go 핸들러가 null siginfo를 읽어
+  SIGTERM, SIGWINCH, SIGCHLD가 모두 세그멘테이션 오류로 프로세스를 끝냈고,
+  SIGCHLD 때문에 `os/exec`를 쓸 수 없었습니다. 첫 자식 프로세스(`ifconfig`,
+  `route`, 셸)가 데몬을 죽인 것입니다. TUN 인터페이스는 `ifconfig`로 설정하고
+  Tailscale SSH는 셸을 띄웁니다. `i386/go-runtime/go-haiku386-signals.patch`가
+  `__sigaction`과 `__sigprocmask`를 가져오고 표준 SA_SIGINFO 프레임을
+  받습니다. 이제 SIGTERM을 받은 데몬은 64비트에서처럼 깔끔하게 끝납니다.
+- **64비트 패치의 Haiku 파일은 64비트 구조체를 가정했습니다.** 32비트 x86에서
+  `struct ifreq`는 88바이트가 아니라 84바이트이고, `struct route_entry`의
+  포인터는 4바이트이며, `struct ifconf`와 `struct ifaliasreq`의 오프셋도
+  다릅니다. `read_port_etc`의 64비트 timeout은 인자 두 칸을 차지합니다. 32비트
+  패치에는 크기와 오프셋을 포인터 크기에 맞춘 이 파일들이 들어 있고, 알림
+  포트는 `read_port`로 읽습니다.
+
+32비트 x86에서 여전히 다른 점입니다.
+
+- WireGuard 트래픽은 DERP 릴레이로만 오갑니다. 32비트 포트는 네트워크 폴러를
+  믿을 수 없던 시절 UDP와 netcheck를 꺼 두었고, 이것은 그대로입니다. 직접
+  연결이 없으므로 다른 기기에 닿는 것은 느리지만, 네트워크가 UDP를 막아도
+  상관없습니다.
+- 실행기 `tailscale-haiku`는 여전히 `GOMAXPROCS=1`로 데몬을 띄우고, 시작이
+  멈추면 다시 시작합니다. 다만 이제 `tailscale up`을 실행하지 않습니다(그
+  명령이 `--ssh`, exit node, `--accept-dns` 같은 설정을 덮어썼습니다). 64비트에서처럼
+  백엔드가 저장된 설정으로 스스로 시작합니다. 예전 실행기는
+  `--accept-dns=false`를 강제했으므로, 그 실행기로 로그인한 노드는 한 번
+  MagicDNS를 되돌려 받습니다.
+- 주소가 바뀌면 데몬이 스스로 따라가지 않고 실행기가 데몬을 다시 시작합니다.
+
 ## 설치
 
 패키지 없이, `dist/<arch>/`가 빌드된 체크아웃에서 설치할 수 있습니다.
@@ -101,7 +140,7 @@ pkgman install ./renkuos_rtailscale-1.102.0-6-arm64.hpkg
 
 ## 사용
 
-arm64와 x86_64에서 `tailscaled`는 TUN 인터페이스(`tun/0`, 또는 비어 있는 첫
+모든 아키텍처에서 `tailscaled`는 TUN 인터페이스(`tun/0`, 또는 비어 있는 첫
 번째)를 엽니다. 그러면 시스템에 tailnet의 모든 기기로 가는 경로가 생기고
 MagicDNS 이름이 풀리므로, 어떤 프로그램이든 tailnet에 바로 접속합니다. 다른
 기기도 이 기기의 서비스(sshd 포함)에 바로 접속합니다.
@@ -127,8 +166,8 @@ ssh user@my-laptop
   씁니다. 장치를 닫은 직후에 인터페이스를 지우면 그 이름을 한동안 쓸 수 없게
   될 수 있습니다.
 
-터널 드라이버가 없는 이미지와 32비트 x86에서는 userspace-networking 모드로
-동작합니다. 이때는 운영체제의 트래픽을 라우팅하지 **않고** MagicDNS로 이름이
+터널 드라이버가 없는 이미지에서는(그리고 패키지 리비전 6 이전의 32비트
+x86에서는) userspace-networking 모드로 동작합니다. 이때는 운영체제의 트래픽을 라우팅하지 **않고** MagicDNS로 이름이
 풀리지도 않습니다. `tailscaled-service`의 환경에 `TS_TUN=userspace-networking`을
 주면 이 모드를 강제합니다. 어느 모드인지는 R Tailscale의 맨 아래 줄에
 표시됩니다.
@@ -286,6 +325,16 @@ gcc2로 빌드합니다):
 
 ```sh
 gui/tray/cross-build.sh arm64         # arm64 | x86_64 | x86_gcc2
+```
+
+32비트 `tailscale`과 `tailscaled`는 `i386/install.sh`가 빌드합니다. 그 과정에서
+패치한 Go 툴체인도 빌드합니다(`make-hpkg.sh`는 실행기를 거기가 아니라
+`i386/scripts/run-native.sh`에서 가져갑니다).
+
+```sh
+i386/install.sh --prefix "$PWD/dist/x86_gcc2"
+gui/tools/cross-build.sh x86 && cp gui/dist/x86/RTailscale dist/x86_gcc2/
+gui/tray/cross-build.sh x86_gcc2
 ```
 
 패키지는 RenkuOS에서, 또는 같은 Docker 빌드 트리가 있는 곳에서 만듭니다.
@@ -455,6 +504,24 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
 보내면 그런 프로그램은 끝남). 그래서 재현되지 않았고 원인은 알 수 없습니다.
 서비스를 `nohup`이나 launch 작업으로 시작하면 SIGHUP 가능성은 없어집니다.
 
+32비트 패키지 리비전 6, QEMU(`-cpu n270 -smp 1`)의 RenkuOS x86_gcc2 이미지
+(hrev60072, VAIO P 빌드)에서, 로그인하지 않은 상태입니다.
+
+- 패치한 툴체인으로 빌드한 Go 프로그램이 SIGCHLD, SIGWINCH, SIGURG, SIGUSR1을
+  받아도 살아 있음(전에는 하나하나가 프로그램을 죽였음). `os/exec`가 자식을
+  실행하고 종료 상태를 받음
+- 리비전 5(서비스가 도는 중) 위에 파일로 설치: 리비전 5의 pre-uninstall
+  스크립트가 옛 실행기와 데몬을 멈췄고, 새 서비스가 바로 시작해 `tun/0`이
+  올라옴(MTU 1280). `tailscale version`은 `1.102.0`, `tailscale status`는
+  `Logged out.`을 출력. `resolv.conf`는 전과 같음
+- 기기를 다시 시작하면 launch 작업이 서비스를 시작했고(`launch_roster info`에
+  running으로 나옴) `tun/0`도 다시 올라옴
+- `tailscale set --ssh --advertise-exit-node --advertise-routes=...`가
+  받아들여져 `tailscale debug prefs`에 나오고, 되돌리는 것도 됨
+- 실행기에 SIGTERM: 데몬이 시그널을 로그에 남기고 4초 안에 끝나며 `tun/0`이
+  내려감. `pkgman uninstall`도 같은 방식으로 6초 안에 둘 다 멈추고,
+  `resolv.conf`와 라우팅 테이블을 그대로 둠
+
 확인하지 않은 내용입니다.
 
 - **TUN 모드에서**: 연결 중의 DHCP 갱신, 잠자기 후 깨어남, 서브넷 라우트
@@ -463,8 +530,10 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
 - 이 패키지로 서브넷 라우트나 exit node를 **제공**하는 것(관리자 승인이 필요함)
 
 - **x86_64에서**: R Tailscale의 SSH와 IP 복사 버튼, 들어오는 연결
-- **32비트에서**: 이 패키지로 로그인 링크 이후의 동작(i386 포트 자체는 로그인된
-  기기에서 개발했습니다. `i386/` 참고)
+- **32비트에서**: 로그인 링크 이후의 모든 것. 로그인, TUN 트래픽, MagicDNS,
+  Tailscale SSH 세션, 서브넷 라우트, exit node, 네트워크 변화. i386 포트 자체는
+  로그인된 기기에서 userspace 모드로 개발했습니다(`i386/` 참고). 리비전 6은
+  실제 하드웨어가 아니라 QEMU에서만 실행했습니다
 - **arm64에서 `/system`에 설치된 패키지의 launch 작업**: x86_64와
   `~/config/packages`의 패키지로는 동작을 확인했습니다.
 - serve/funnel, Taildrop 등 최소 빌드에서 빠진 기능

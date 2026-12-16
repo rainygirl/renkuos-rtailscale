@@ -45,12 +45,14 @@ IP, its name and the tailnet. Click it for **Connect**/**Disconnect**,
 Tailscale. **Remove from Deskbar** takes it away for good; run
 `RTailscaleTray` (in `/boot/system/apps`) to put it back.
 
-On arm64 and x86_64 the service uses a TUN interface: every program reaches
+On every architecture - arm64, x86_64 and, since revision 6 of its package,
+32-bit x86 - the service uses a TUN interface: every program reaches
 the tailnet directly, and MagicDNS names resolve system-wide, for which the
 system's `resolv.conf` is replaced while the service runs. The tailnet is
 reached over IPv4; IPv6 needs a Haiku network stack with a fix that is not
 in released images yet. The service follows network changes (a cable or
-Wi-Fi link going away and coming back) by itself. Details and the fallback
+Wi-Fi link going away and coming back) by itself; on 32-bit x86 its launcher
+restarts the daemon after an address change instead. Details and the fallback
 are in [docs/PORTING.md](docs/PORTING.md#using-it).
 
 There too: the Tailscale SSH server (`tailscale up --ssh`), advertising
@@ -93,7 +95,10 @@ boot.
 
 The 32-bit package is `renkuos_rtailscale_x86`. Its daemon and CLI come from a
 separate, much larger port with its own launcher (`tailscale-haiku`), build
-instructions and notes: see [`i386/`](i386/).
+instructions and notes: see [`i386/`](i386/). Since revision 6 it has what
+the 64-bit packages have: the TUN interface, the Tailscale SSH server, subnet
+routes and exit nodes. It reaches other devices through DERP relays only,
+never directly, which is slower but works on any network.
 
 ## AI disclosure
 

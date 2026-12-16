@@ -14,7 +14,7 @@ what was changed and why.
 | --- | --- | --- |
 | arm64 | `patches/` + `build.sh`, Go from [renkuos-golang](https://github.com/rainygirl/renkuos-golang) | built and run on RenkuOS arm64 (see [Verified](#verified)) |
 | x86_64 | the same `patches/` + `build.sh`, Go from [korli/go](https://github.com/korli/go) | built with `build.sh x86_64` and run on Haiku x86_64, signed in to a tailnet (see [Verified](#verified)); not run on RenkuOS x86_64 |
-| x86 (32-bit) | [`i386/`](../i386/), a separate and much larger port | the port is unchanged; packaged with R Tailscale as `renkuos_rtailscale_x86` and run up to sign-in on Haiku x86_gcc2 |
+| x86 (32-bit) | [`i386/`](../i386/), a separate and much larger port | packaged with R Tailscale as `renkuos_rtailscale_x86`; since revision 6 with the TUN interface, Tailscale SSH, subnet routes and exit nodes of the 64-bit port; run up to sign-in on RenkuOS x86_gcc2 under QEMU (see [Verified](#verified)) |
 
 ## Layout
 
@@ -40,7 +40,9 @@ faults, and its launcher restarts the daemon until a start succeeds.
 
 The 64-bit Go ports do not have those faults, so none of that is carried
 over. The 64-bit patch adds about 1,500 lines in 39 files and only does
-what Haiku itself requires:
+what Haiku itself requires (the table below). Since revision 6 of
+`renkuos_rtailscale_x86` the 32-bit patch carries all of it as well, on top
+of its own changes; see [32-bit x86](#32-bit-x86).
 
 | change | why |
 | --- | --- |
@@ -79,6 +81,45 @@ declare `__ioctl`; the linker merges the two into one import.
 `patches/haiku/haiku-tun-ipv6.patch` is not part of the build: it is a
 change to Haiku itself, see [IPv6](#ipv6).
 
+### 32-bit x86
+
+Up to revision 5 the 32-bit package ran the daemon in userspace-networking
+mode only, without Tailscale SSH or routes. Two things stood in the way,
+and both are fixed in revision 6:
+
+- **Every signal crashed a 32-bit Go program.** The runtime imported
+  `sigaction` unversioned, and libroot binds an unversioned reference to
+  its `LIBROOT_BASE` version, the BeOS-compatible one: it read Go's struct
+  sigaction with a BeOS layout and called the handler BeOS-style, with the
+  registers copied onto the stack and no siginfo. Go's handler then read a
+  null siginfo. So SIGTERM, SIGWINCH and SIGCHLD all ended the process with
+  a segmentation fault, and SIGCHLD made `os/exec` unusable: the first child
+  process (`ifconfig`, `route`, a shell) killed the daemon. The TUN
+  interface is set up with `ifconfig`, and Tailscale SSH starts shells.
+  `i386/go-runtime/go-haiku386-signals.patch` imports `__sigaction` and
+  `__sigprocmask` and takes the standard SA_SIGINFO frame. With it a
+  SIGTERM shuts the daemon down cleanly, as on 64-bit.
+- **The Haiku files of the 64-bit patch assumed 64-bit structures.**
+  `struct ifreq` is 84 bytes on 32-bit x86, not 88; `struct route_entry`
+  holds 4-byte pointers; `struct ifconf` and `struct ifaliasreq` have
+  different offsets; and `read_port_etc`'s 64-bit timeout takes two argument
+  words. The 32-bit patch has those files with sizes and offsets that follow
+  the pointer size, and reads the notification port with `read_port`.
+
+What stays different on 32-bit x86:
+
+- WireGuard traffic goes through DERP relays only. The 32-bit port turned
+  UDP and netcheck off while its network poller could not be trusted, and
+  that is unchanged: no direct connections, so peers are slower to reach,
+  but nothing depends on the network letting UDP through.
+- The launcher, `tailscale-haiku`, still runs the daemon with `GOMAXPROCS=1`
+  and restarts a start that wedges. It no longer runs `tailscale up` (which
+  overwrote preferences such as `--ssh`, an exit node or `--accept-dns`):
+  the backend starts with the saved preferences by itself, as on 64-bit.
+  Nodes signed in through an older launcher, which forced
+  `--accept-dns=false`, get MagicDNS back once.
+- It follows a change of address by restarting the daemon, not by itself.
+
 ## Install
 
 Without a package, from a checkout that has `dist/<arch>/` built:
@@ -104,7 +145,7 @@ instead.
 
 ## Using it
 
-On arm64 and x86_64 `tailscaled` opens a TUN interface (`tun/0`, or the
+On every architecture `tailscaled` opens a TUN interface (`tun/0`, or the
 first one that is free). The system then has a route to every device of the
 tailnet and resolves MagicDNS names, so any program reaches the tailnet
 directly, and other devices reach this machine's own services, sshd
@@ -131,8 +172,8 @@ Three things to know about this mode:
   reused by the next start. Removing it right after closing the device can
   leave the name unusable for a while.
 
-Where the image has no tunnel driver, and on 32-bit x86, the daemon runs in
-userspace-networking mode instead: it does **not** route the operating
+Where the image has no tunnel driver (and on 32-bit x86 before revision 6
+of its package), the daemon runs in userspace-networking mode instead: it does **not** route the operating
 system's traffic, and names do not resolve through MagicDNS. `TS_TUN=
 userspace-networking` in the environment of `tailscaled-service` forces
 that mode. R Tailscale's bottom line says which mode is in effect.
@@ -297,6 +338,16 @@ loads only gcc2 add-ons):
 
 ```sh
 gui/tray/cross-build.sh arm64         # arm64 | x86_64 | x86_gcc2
+```
+
+The 32-bit `tailscale` and `tailscaled` are built by `i386/install.sh`,
+which builds a patched Go toolchain on the way (`make-hpkg.sh` takes the
+launcher from `i386/scripts/run-native.sh`, not from there):
+
+```sh
+i386/install.sh --prefix "$PWD/dist/x86_gcc2"
+gui/tools/cross-build.sh x86 && cp gui/dist/x86/RTailscale dist/x86_gcc2/
+gui/tray/cross-build.sh x86_gcc2
 ```
 
 The package, on RenkuOS, or elsewhere with the same Docker build trees:
@@ -486,6 +537,25 @@ session's connection was cut, while `kill -HUP` does end such a program.
 So the disappearance was not reproduced, and its cause is unknown. Starting
 the service with `nohup`, or through the launch job, rules the SIGHUP out.
 
+Revision 6 of the 32-bit package, on the RenkuOS x86_gcc2 image (hrev60072,
+the VAIO P build) under QEMU (`-cpu n270 -smp 1`), not signed in:
+
+- a Go program built with the patched toolchain survives SIGCHLD, SIGWINCH,
+  SIGURG and SIGUSR1 (each one killed it before), and `os/exec` runs a child
+  and collects its status
+- the package installed from the file over revision 5 (whose service was
+  running): the old launcher and daemon were stopped by revision 5's
+  pre-uninstall script, the new service started at once with `tun/0` up
+  (MTU 1280), `tailscale version` prints `1.102.0`, `tailscale status`
+  says `Logged out.`; `resolv.conf` was as before
+- after a restart of the machine the launch job started the service
+  (`launch_roster info` shows it running) and `tun/0` was up again
+- `tailscale set --ssh --advertise-exit-node --advertise-routes=...` is
+  accepted and shows in `tailscale debug prefs`, and so is undoing it
+- SIGTERM to the launcher: the daemon logs the signal, shuts down within
+  4 s, `tun/0` is down; `pkgman uninstall` stops both the same way within
+  6 s, and leaves `resolv.conf` and the routing table as they were
+
 Not verified:
 
 - **in TUN mode**: a DHCP renewal while connected, a machine that sleeps
@@ -498,8 +568,11 @@ Not verified:
 
 - **on x86_64**: R Tailscale's SSH and Copy IP buttons, and inbound
   connections
-- **on 32-bit**: anything past the sign-in link with this package (the
-  i386 port itself was developed on a signed-in machine; see `i386/`)
+- **on 32-bit**: anything past the sign-in link: signed in, TUN traffic,
+  MagicDNS, Tailscale SSH sessions, subnet routes, an exit node, a network
+  change. The i386 port itself was developed on a signed-in machine, in
+  userspace mode (see `i386/`); revision 6 was run under QEMU only, not
+  on real hardware
 - **the launch job of a package in `/system` on arm64**: seen working on
   x86_64 and for a package in `~/config/packages`
 - serve/funnel, Taildrop and the other features the minimal build omits

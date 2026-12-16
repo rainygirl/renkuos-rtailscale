@@ -47,13 +47,15 @@ pagina di accesso), **Copy IP**, **Open admin console** e R Tailscale. **Remove
 from Deskbar** la toglie per sempre; per rimetterla esegui `RTailscaleTray`
 (in `/boot/system/apps`).
 
-Su arm64 e x86_64 il servizio usa un'interfaccia TUN: ogni programma raggiunge
+Su ogni architettura (arm64, x86_64 e, dalla revisione 6 del suo pacchetto,
+x86 a 32 bit) il servizio usa un'interfaccia TUN: ogni programma raggiunge
 la tailnet direttamente e i nomi MagicDNS vengono risolti in tutto il
 sistema; per questo il `resolv.conf` di sistema viene sostituito mentre il
 servizio è in esecuzione. La tailnet si raggiunge in IPv4; IPv6 richiede uno
 stack di rete di Haiku con una correzione non ancora presente nelle immagini
 pubblicate. Il servizio segue da solo i cambiamenti di rete (un collegamento
-via cavo o Wi-Fi che cade e ritorna). I dettagli e il comportamento
+via cavo o Wi-Fi che cade e ritorna); su x86 a 32 bit il launcher riavvia
+invece il demone quando cambia l'indirizzo. I dettagli e il comportamento
 alternativo sono in [docs/PORTING.md](docs/PORTING.md#using-it).
 
 Lì si trovano anche il server Tailscale SSH (`tailscale up --ssh`), come
@@ -96,7 +98,11 @@ attivo fino al riavvio successivo.
 
 Il pacchetto a 32 bit è `renkuos_rtailscale_x86`. Il demone e la CLI vengono da
 un port separato e molto più grande, con il suo launcher (`tailscale-haiku`),
-le sue istruzioni di compilazione e le sue note: vedi [`i386/`](i386/).
+le sue istruzioni di compilazione e le sue note: vedi [`i386/`](i386/). Dalla
+revisione 6 ha quello che hanno i pacchetti a 64 bit: l'interfaccia TUN, il
+server Tailscale SSH, le subnet route e gli exit node. Raggiunge gli altri
+dispositivi solo attraverso i relay DERP, mai direttamente: è più lento, ma
+funziona su qualsiasi rete.
 
 ## Uso dell'IA
 

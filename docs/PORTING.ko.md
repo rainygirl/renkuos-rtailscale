@@ -23,10 +23,12 @@ install.sh               dist/<arch>/를 ~/config/non-packaged에 설치
 patches/                 tailscale 소스에 대한 64비트용 변경
 patches/haiku/           TUN에서 IPv6를 위한 Haiku 네트워크 스택 수정 (패키지에 미포함)
 deps/                    의존성 세 개(wireguard-go, gvisor, pkg/sftp)에 대한 변경
-packaging/               tailscaled-service(데몬 실행과 유지 방식), launch 작업
+packaging/               tailscaled-service(데몬 실행과 유지 방식),
+                         taildrop-receive(이 기기로 온 파일), launch 작업
 tools/make-hpkg.sh       설치 패키지 생성 (RenkuOS에서, 또는 Docker로)
 gui/                     네이티브 창 R Tailscale, gui/tray/는 Deskbar 트레이 아이콘
-tests/                   service-test.sh: 대역을 상대로 tailscaled-service 시험 (아무 호스트에서나)
+tests/                   service-test.sh와 taildrop-test.sh: 대역을 상대로
+                         tailscaled-service와 taildrop-receive 시험 (아무 호스트에서나)
 i386/                    32비트 x86 포트 (자체 README와 스크립트 포함)
 ```
 
@@ -296,6 +298,51 @@ tailscale status
 tailscale netcheck
 ```
 
+### Taildrop
+
+리비전 11(arm64), 10(x86_64), 8(32비트)부터 데몬과 CLI를 Taildrop, 그리고
+Taildrop이 쓰는 PeerAPI와 함께 빌드합니다.
+
+받기: 패키지의 두 번째 launch 작업이 `taildrop-receive`를 실행하고, 이
+스크립트가 `tailscale file get --loop --conflict=rename`을 계속 돌립니다. 이
+기기로 온 파일은 데몬의 받은 편지함(상태 디렉터리 아래)에서 기다리다가
+`~/Downloads`로, 또는 `~/config/settings/tailscale/taildrop-folder` 첫 줄에
+적은 폴더로 옮겨집니다(맨 앞의 `~`는 홈 폴더). 같은 이름이 이미 있으면 번호가
+붙은 이름이 됩니다. 파일마다 MIME 형식을 정하고(`mimeset`) 시스템 언어에 따라
+영어나 한국어로 알림을 띄우며, 알림을 누르면 파일이 열립니다. 스크립트는 데몬
+로그 옆의 `taildrop.log`에 기록하고, CLI가 끝나면 다시 시작합니다.
+
+보내기, R Tailscale에서:
+
+- Tracker에서 파일을 목록의 기기 위로 끌어다 놓기(끄는 동안 포인터 아래 행이
+  선택됨),
+- 기기를 고르고 **파일 보내기…**를 눌러 파일 패널에서 고르기,
+- R Tailscale 창에 파일을 놓거나 파일과 함께 열기(`RTailscale 파일...`):
+  기기를 고를 때까지 기다리며, 버튼이 **파일 N개 보내기**로 바뀝니다.
+
+버튼 아래 줄에 진행률이 나오고, 실패하면 데몬이 알려 준 이유를 보여 줍니다.
+창이 활성 상태가 아니면 결과를 알림으로 알립니다. 받을 수 없는 기기(오프라인,
+다른 사용자의 기기, tailnet에서 Taildrop을 허용하지 않음)에서는 버튼이 꺼지고
+이유가 툴팁에 나옵니다.
+
+터미널에서:
+
+```sh
+RTailscale --send my-laptop report.pdf photo.jpg   # 이름, MagicDNS 이름 또는 주소
+tailscale file cp report.pdf my-laptop:
+```
+
+`RTailscale --send`는 실행 중인 R Tailscale이 있으면 그것을 쓰고, 결과를
+출력하며, 모든 파일을 보내면 0, 하나라도 못 보내면 1, 사용법 오류면 2로
+끝납니다. Taildrop은 같은 사용자의 기기끼리 동작하며, tailnet 정책이 허용해야
+합니다(기본값은 허용).
+
+Haiku에서는 PeerAPI 클라이언트가 쉬는 연결을 남기지 않습니다. x86_64에서
+데몬의 소켓이 커널에서 블로킹되는 것이 관찰됐습니다. 그러면 쉬는 PeerAPI
+연결을 닫는 일이 돌아오지 않는 읽기를 HTTP transport의 잠금을 쥔 채 기다렸고,
+그 뒤의 모든 전송이 데몬을 다시 시작할 때까지 멈췄습니다. 두 패치의
+`net/tsdial`에 이 변경이 들어 있습니다.
+
 ### R Tailscale
 
 ![RenkuOS arm64에서 연결된 R Tailscale](rtailscale.png)
@@ -304,6 +351,7 @@ tailscale netcheck
 - 로그인, 로그아웃, 연결, 연결 끊기
 - tailnet의 기기 목록: 온라인 여부, 주소, 운영체제, 직접 연결인지 릴레이인지
 - 기기 주소 복사(행을 더블 클릭) 또는 ssh 열기
+- Taildrop으로 기기에 파일 보내기([Taildrop](#taildrop) 참고)
 - 서비스가 실행 중이 아니면 시작
 
 데몬의 LocalAPI와 유닉스 소켓으로 직접 통신하므로, CLI를 실행하지 않고도
@@ -356,6 +404,12 @@ REVISION=7 tools/make-hpkg.sh arm64
 `sh tests/service-test.sh`는 `tailscaled-service`가 데몬을 유지하는 방식을
 아무 호스트에서나 시험합니다. 점점 늘어나는 간격의 재시작, 네트워크 변화,
 연결을 끊은 노드는 그대로 두기, 응답하지 않는 데몬 등입니다.
+`sh tests/taildrop-test.sh`는 같은 방식으로 `taildrop-receive`를 시험합니다.
+폴더, 알림, 번호 붙은 이름, 한 번에 하나만 실행, CLI 재시작, 폴더 설정,
+한국어 문구 등입니다.
+
+x86_64 리비전 10의 바이너리는 korli/go의 golang-1.27-haiku 브랜치 최신
+커밋으로 빌드했으며, 그때 이 브랜치는 Go 1.27.5를 보고했습니다.
 
 ## 검증
 
@@ -546,6 +600,35 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
 - `pkgman uninstall`이 8초 안에 서비스를 멈췄고, UDP 수신 루프 둘 다 끝났으며,
   `tun/0`은 내려가고 `resolv.conf`는 그대로임
 
+Taildrop은 arm64 리비전 11(RenkuOS 라이브 이미지), x86_64 리비전 10, 32비트
+x86 리비전 8(RenkuOS 이미지)로, 모두 QEMU에서 파일로 설치해 확인했습니다.
+tailnet은 실제 tailnet이 아니라 호스트의 컨테이너에서 돌린 로컬 headscale
+컨트롤 서버였습니다. VM마다 노드 두 개를 돌렸습니다. 하나는 TUN 모드의 패키지
+서비스, 다른 하나는 자체 소켓과 상태를 쓰는 userspace 모드의 두 번째
+`tailscaled`로, 같은 사용자의 다른 노드로 로그인했고 서로 직접 연결됐습니다.
+
+- 받기, 세 아키텍처 모두: 다른 노드에서 `tailscale file cp`로 보낸 파일이
+  MD5가 일치한 채 `~/Downloads`에 저장됨(arm64 최대 20 MB, x86_64 12 MB,
+  32비트 1 MB). 한글 이름, 공백과 괄호가 든 이름 포함. MIME 형식이 정해지고,
+  아이콘과 크기가 든 알림이 뜸. 알림을 누르면 파일이 열림(arm64)
+- 보내기, 세 아키텍처 모두: 파일 한 개와 두 개를 `RTailscale --send`로
+  보냄(arm64 최대 40 MB, x86_64 25 MB, 32비트 3 MB). 다른 노드의
+  `tailscale file get`이 MD5가 일치하는 파일을 받았고, 명령은 결과를 출력하고
+  0으로 끝났으며, 알림으로 결과를 알림
+- arm64: Tracker 창에서 기기 행으로 파일 끌어다 놓기(진행률 줄과 결과 포함),
+  **파일 보내기…**와 파일 패널, 명령줄로 넘긴 파일이 버튼을
+  기다리는 흐름(**파일 N개 보내기**). x86_64와 32비트: 마지막 흐름을 창을 눌러 확인
+- arm64: 전송 중에 데몬을 죽인 노드로 보내기가 오류와 종료 상태 1로 끝남
+- x86_64: PeerAPI 연결이 2분 동안 쉰 뒤의 전송(keep-alive를 끄기 전에는
+  여기서 멈췄음), 디스크가 가득 찬 쪽으로의 전송이 데몬의 오류로 보고됨
+- `taildrop-receive`: 한 번에 하나만 실행, 끝난 CLI 재시작, 로그. 32비트
+  CLI의 연결 로그 줄은 호스트 시험으로 확인
+
+32비트에서는 두 데몬이 QEMU의 에뮬레이트된 Atom 코어 하나에서
+`GOMAXPROCS=1`로 도는 동안 두 번째 노드가 보낸 6 MB 파일이 336 KB에서
+멈췄고, 그동안 VM은 몇 분 동안 ssh에 답하지 못할 만큼 바빴습니다. 더 작은
+파일은 양방향 모두 전송됐습니다.
+
 확인하지 않은 내용입니다.
 
 - **TUN 모드에서**: 연결 중의 DHCP 갱신, 잠자기 후 깨어남, 서브넷 라우트
@@ -562,7 +645,9 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
   실제 하드웨어가 아니라 QEMU에서만 실행했습니다
 - **arm64에서 `/system`에 설치된 패키지의 launch 작업**: x86_64와
   `~/config/packages`의 패키지로는 동작을 확인했습니다.
-- serve/funnel, Taildrop 등 최소 빌드에서 빠진 기능
+- 실제 Tailscale 컨트롤 서버, 다른 운영체제의 피어(위 시험은 모두 Haiku 노드
+  두 개 사이), DERP 릴레이를 거치는 경우, 실제 하드웨어에서의 **Taildrop**
+- serve/funnel 등 최소 빌드에서 빠진 기능
 
 ## 알려진 한계
 
@@ -587,6 +672,13 @@ Haiku에서는 ssh 세션의 연결이 끊길 때 백그라운드 작업도 포�
   전에) 죽었습니다. 링크는 창에 남아 있고 **링크 복사** 버튼이 있으며, 다른
   기기에서 열어도 됩니다.
 - Deskbar 트레이 항목은 아직 없습니다. R Tailscale은 창입니다.
+- R Tailscale은 리소스에 모든 파일을 받는다고 적어 두었지만, 패키지로 설치된
+  프로그램에는 속성이 없고 registrar는 `BEOS:APP_SIG` 속성을 보고서만 응용
+  프로그램을 MIME 데이터베이스에 넣습니다. 그래서 아직 Tracker의 "다음으로
+  열기"에 나오지 않고, 아이콘에 파일을 놓을 수도 없습니다. 대신 창에 놓으세요.
+- x86_64 데몬의 소켓은 커널에서 블로킹됩니다(고루틴이 네트워크 poller가 아니라
+  `read`, `accept4`, `connect`에서 기다림). 상대가 답하지도 닫지도 않는 연결은
+  커널이 포기할 때까지 스레드 하나를 붙잡습니다.
 
 ## 라이선스
 

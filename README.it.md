@@ -74,6 +74,25 @@ Apri **R Tailscale** da Deskbar -> Applications e premi **Sign in**. Mostra il
 link di accesso e lo apre nel browser; il link si può aprire anche da un altro
 dispositivo.
 
+## Taildrop
+
+Si possono inviare file agli altri dispositivi del tailnet e riceverne.
+
+- **Invio**: trascina i file da Tracker su un dispositivo nell'elenco di R
+  Tailscale, oppure seleziona un dispositivo e premi **Send file…**. I file
+  lasciati sulla finestra di R Tailscale o passati da riga di comando
+  aspettano che si scelga un dispositivo. Dal Terminale:
+  `RTailscale --send DISPOSITIVO FILE...` (il dispositivo per nome, nome
+  MagicDNS o indirizzo), oppure `tailscale file cp FILE DISPOSITIVO:` di
+  Tailscale.
+- **Ricezione**: i file inviati a questo dispositivo finiscono in
+  `~/Downloads` e una notifica lo segnala; cliccandola si apre il file. Per
+  usare un'altra cartella, scrivila sulla prima riga di
+  `~/config/settings/tailscale/taildrop-folder`.
+
+Taildrop deve essere permesso dal tailnet (lo è in modo predefinito) e
+funziona tra dispositivi dello stesso utente.
+
 ## Installazione da un checkout
 
 Senza pacchetto, da un checkout in cui `dist/<arch>/` è già compilato:
@@ -102,7 +121,8 @@ le sue istruzioni di compilazione e le sue note: vedi [`i386/`](i386/). Dalla
 revisione 6 ha quello che hanno i pacchetti a 64 bit: l'interfaccia TUN, il
 server Tailscale SSH, le subnet route e gli exit node. Dalla revisione 7 si
 collega anche direttamente agli altri dispositivi via UDP, come i pacchetti a
-64 bit, e usa i relay DERP solo dove non trova un percorso diretto.
+64 bit, e usa i relay DERP solo dove non trova un percorso diretto. Dalla
+revisione 8 ha anche Taildrop.
 
 ## Uso dell'IA
 

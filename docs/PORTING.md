@@ -24,10 +24,12 @@ install.sh               install dist/<arch>/ into ~/config/non-packaged
 patches/                 the 64-bit change to the tailscale source
 patches/haiku/           a Haiku network stack fix for IPv6 on TUN (not shipped)
 deps/                    changes to three dependencies (wireguard-go, gvisor, pkg/sftp)
-packaging/               tailscaled-service (how the daemon is run and kept running), launch jobs
+packaging/               tailscaled-service (how the daemon is run and kept running),
+                         taildrop-receive (files sent to this device), launch jobs
 tools/make-hpkg.sh       make the installable package, on RenkuOS or with Docker
 gui/                     R Tailscale, the native window; gui/tray/ the Deskbar tray icon
-tests/                   service-test.sh: tailscaled-service against stand-ins, on any host
+tests/                   service-test.sh and taildrop-test.sh: tailscaled-service and
+                         taildrop-receive against stand-ins, on any host
 i386/                    the 32-bit x86 port, with its own README and scripts
 ```
 
@@ -309,6 +311,54 @@ tailscale status
 tailscale netcheck
 ```
 
+### Taildrop
+
+Since revisions 11 (arm64), 10 (x86_64) and 8 (32-bit) the daemon and the
+CLI are built with Taildrop, and with the PeerAPI it runs over.
+
+Receiving: the package's second launch job runs `taildrop-receive`, which
+keeps `tailscale file get --loop --conflict=rename` going. Files sent to
+this device wait in the daemon's inbox (under the state directory) until
+it moves them to `~/Downloads`, or to the folder named on the first line of
+`~/config/settings/tailscale/taildrop-folder` (a leading `~` is the home
+folder); a file whose name is taken gets a numbered name. Each file gets
+its MIME type (`mimeset`) and a notification, in English or Korean by the
+system's language, that opens the file when clicked. The script logs to
+`taildrop.log` beside the daemon's log and restarts the CLI if it ends.
+
+Sending, from R Tailscale:
+
+- drop files from Tracker onto a device in the list (the row under the
+  pointer is selected while dragging), or
+- select a device and press **Send file…**, which opens a file panel, or
+- drop files on R Tailscale's window, or open it with files
+  (`RTailscale FILE...`): they wait, and the button says **Send N file(s)**
+  until a device is chosen.
+
+A line under the buttons shows the progress; failures are shown with the
+daemon's reason. When the window is not active a notification reports the
+result. The button is disabled, with the reason in its tooltip, for a
+device that cannot receive (offline, another user's, Taildrop not allowed
+in the tailnet).
+
+From a Terminal:
+
+```sh
+RTailscale --send my-laptop report.pdf photo.jpg   # name, MagicDNS name or address
+tailscale file cp report.pdf my-laptop:
+```
+
+`RTailscale --send` uses the running R Tailscale if there is one, prints
+the result, and exits with 0 when every file was sent, 1 when one was not,
+2 for a usage error. Taildrop works between devices of the same user, and
+the tailnet's policy must allow it (it does by default).
+
+On Haiku the PeerAPI client keeps no idle connections. On x86_64 the
+daemon's sockets were seen blocking in the kernel; closing an idle PeerAPI
+connection then waited for a read that never returned, while holding the
+HTTP transport's lock, so every later send hung until the daemon was
+restarted. The change is in `net/tsdial` in both patches.
+
 ### R Tailscale
 
 ![R Tailscale connected, on RenkuOS arm64](rtailscale.png)
@@ -318,6 +368,7 @@ tailscale netcheck
 - the devices in the tailnet: online or not, address, operating system, and
   whether the path to it is direct or through a relay
 - copy a device's address (double-click the row), or open ssh to it
+- send files to a device with Taildrop (see [Taildrop](#taildrop))
 - starts the service if it is not running
 
 It speaks to the daemon's LocalAPI over its Unix socket directly, so it shows
@@ -370,6 +421,12 @@ REVISION=7 tools/make-hpkg.sh arm64
 `sh tests/service-test.sh` checks, on any host, how `tailscaled-service`
 keeps the daemon going: restarts with growing waits, network changes, a
 disconnected node left alone, a daemon that stops answering.
+`sh tests/taildrop-test.sh` checks `taildrop-receive` the same way: the
+folder, notifications, numbered names, one copy at a time, the CLI started
+again, the folder setting and the Korean text.
+
+The x86_64 binaries of revision 10 were built with the head of korli/go's
+golang-1.27-haiku branch, which by then reported Go 1.27.5.
 
 ## Verified
 
@@ -582,6 +639,40 @@ user-mode NAT), not signed in, the service at `GOMAXPROCS=1` as before:
 - `pkgman uninstall` stopped the service in 8 s, both UDP receive loops
   ended, `tun/0` was down and `resolv.conf` unchanged
 
+Taildrop, with revision 11 on arm64 (RenkuOS live image), 10 on x86_64
+and 8 on 32-bit x86 (RenkuOS images), each under QEMU, installed from the
+file. The tailnet was a local headscale control server in a container on
+the host, never a real tailnet. Each VM ran two nodes: the package's
+service in TUN mode, and a second `tailscaled` in userspace mode with its
+own socket and state, signed in as another node of the same user; they
+reached each other directly.
+
+- received, all three: files sent with `tailscale file cp` from the other
+  node landed in `~/Downloads` with matching MD5s (up to 20 MB on arm64,
+  12 MB on x86_64, 1 MB on 32-bit), with Korean names and names with
+  spaces and parentheses, a MIME type set, and a notification with the
+  icon and the size; clicking it opened the file (arm64)
+- sent, all three: `RTailscale --send` with one and two files (up to 40 MB
+  on arm64, 25 MB on x86_64, 3 MB on 32-bit): the other node's `tailscale
+  file get` got them with matching MD5s, the command printed the result and
+  exited 0, a notification reported it
+- arm64: files dragged from a Tracker window onto the device's row, with
+  the progress line and the result; **Send file…** and its file panel;
+  files given on the command line waiting for **Send N file(s)**; x86_64
+  and 32-bit: the last of these, by clicking in the window
+- arm64: a send to a node whose daemon was killed during the transfer
+  ended with an error and exit status 1
+- x86_64: a send after the PeerAPI connection had been idle for two
+  minutes (this is what hung before keep-alives were turned off), and a
+  send into a full disk, reported with the daemon's error
+- `taildrop-receive`: one copy at a time, the CLI started again after it
+  ended, the log; the 32-bit CLI's connection lines (by the host test)
+
+On 32-bit a 6 MB file from the second node stopped after 336 KB while both
+daemons ran at `GOMAXPROCS=1` on QEMU's single emulated Atom core, which
+was then too busy to answer ssh for minutes; smaller files went through
+in both directions.
+
 Not verified:
 
 - **in TUN mode**: a DHCP renewal while connected, a machine that sleeps
@@ -602,7 +693,10 @@ Not verified:
   only, not on real hardware
 - **the launch job of a package in `/system` on arm64**: seen working on
   x86_64 and for a package in `~/config/packages`
-- serve/funnel, Taildrop and the other features the minimal build omits
+- **Taildrop** with a real Tailscale control server, with peers on other
+  systems (all tests above ran between two Haiku nodes), through a DERP
+  relay, and on real hardware
+- serve/funnel and the other features the minimal build omits
 
 ## Known limits
 
@@ -630,6 +724,15 @@ Not verified:
   setup, before loading anything). The link stays in the window with a
   **Copy link** button, and works from any other device.
 - No Deskbar tray item yet; R Tailscale is a window.
+- R Tailscale lists itself in its resources as taking any file, but the
+  packaged program carries no attributes and the registrar enters an
+  application into the MIME database only by its `BEOS:APP_SIG`
+  attribute, so Tracker does not offer it in "Open with" yet, nor take
+  files dropped on its icon. Drop files on its window instead.
+- The x86_64 daemon's sockets block in the kernel (its goroutines wait in
+  `read`, `accept4` and `connect` rather than in the network poller). A
+  connection the other side neither answers nor closes holds a thread
+  until the kernel gives up on it.
 
 ## Licensing
 

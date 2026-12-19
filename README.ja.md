@@ -72,6 +72,23 @@ Deskbar -> Applications から **R Tailscale** を開き、**Sign in** を押し
 サインイン用のリンクが表示され、ブラウザで開かれます。リンクは別のデバイスで
 開いてもかまいません。
 
+## Taildrop
+
+tailnet 内の他のデバイスとファイルを送受信できます。
+
+- **送信**: Tracker からファイルを R Tailscale の一覧のデバイスにドロップするか、
+  デバイスを選んで **Send file…** を押します。R Tailscale のウィンドウに
+  ドロップしたファイルやコマンドラインで渡したファイルは、デバイスを選ぶまで
+  待ちます。ターミナルからは `RTailscale --send デバイス ファイル...`
+  (デバイスは名前、MagicDNS 名、アドレスのいずれか)、または Tailscale の
+  `tailscale file cp ファイル デバイス:` を使います。
+- **受信**: このデバイスに送られたファイルは `~/Downloads` に保存され、通知が
+  出ます。通知をクリックするとファイルが開きます。別のフォルダーにするには
+  `~/config/settings/tailscale/taildrop-folder` の 1 行目に書きます。
+
+Taildrop は tailnet で許可されている必要があり(既定で許可)、同じユーザーの
+デバイス間で使えます。
+
 ## チェックアウトからインストール
 
 パッケージを使わず、`dist/<arch>/` をビルド済みのチェックアウトから:
@@ -99,7 +116,7 @@ pkgman uninstall renkuos_rtailscale
 64 ビット版と同じく TUN インターフェース、Tailscale SSH サーバー、サブネット
 ルート、exit node を備えています。リビジョン 7 からは 64 ビット版と同じく
 他のデバイスと UDP で直接つながり、直接の経路が見つからないときだけ DERP
-リレーを経由します。
+リレーを経由します。リビジョン 8 からは Taildrop も使えます。
 
 ## AI の利用について
 

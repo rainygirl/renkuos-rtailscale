@@ -70,6 +70,22 @@ Deskbar -> 응용 프로그램에서 **R Tailscale**을 열고 **로그인**을 
 로그인 링크가 표시되고 브라우저로 열립니다. 링크는 다른 기기에서 열어도
 됩니다.
 
+## Taildrop
+
+tailnet의 다른 기기와 파일을 주고받을 수 있습니다.
+
+- **보내기**: Tracker에서 파일을 R Tailscale 목록의 기기 위로 끌어다 놓거나,
+  기기를 고르고 **파일 보내기…**를 누릅니다. R Tailscale 창에 놓거나 명령줄로
+  넘긴 파일은 기기를 고를 때까지 기다립니다. 터미널에서는
+  `RTailscale --send 기기 파일...`(기기는 이름, MagicDNS 이름, 주소 중 하나)
+  또는 Tailscale의 `tailscale file cp 파일 기기:`를 씁니다.
+- **받기**: 이 기기로 온 파일은 `~/Downloads`에 저장되고 알림이 뜹니다. 알림을
+  누르면 파일이 열립니다. 다른 폴더를 쓰려면
+  `~/config/settings/tailscale/taildrop-folder` 파일 첫 줄에 적습니다.
+
+Taildrop은 tailnet에서 허용되어 있어야 하고(기본값은 허용), 같은 사용자의
+기기끼리 동작합니다.
+
 ## 체크아웃에서 설치
 
 패키지 없이, `dist/<arch>/`가 빌드된 체크아웃에서 설치합니다.
@@ -96,7 +112,7 @@ pkgman uninstall renkuos_rtailscale
 있습니다. [`i386/`](i386/)를 보세요. 리비전 6부터는 64비트 패키지에 있는 TUN
 인터페이스, Tailscale SSH 서버, 서브넷 라우트와 exit node를 똑같이 갖췄습니다.
 리비전 7부터는 64비트 패키지처럼 다른 기기와 UDP로 직접 연결하고, 직접 경로를
-찾지 못할 때만 DERP 릴레이를 거칩니다.
+찾지 못할 때만 DERP 릴레이를 거칩니다. 리비전 8부터는 Taildrop도 됩니다.
 
 ## AI 사용 고지
 

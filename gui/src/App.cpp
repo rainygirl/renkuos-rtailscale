@@ -2,29 +2,51 @@
 //
 // It talks to the daemon's LocalAPI directly over its Unix socket, so it needs
 // no helper process and shows the same state "tailscale status" would.
+//
+// Taildrop, sending: the Send file… button (a file panel), files dropped on a
+// device in the list or on the window, files given to the app (dropped on its
+// icon, or Tracker's Open with), and
+//
+//   RTailscale --send DEVICE FILE...
+//
+// DEVICE is a device's name, MagicDNS name or tailnet IP. Receiving is done by
+// the package's taildrop-receive job, not by this window.
 
 #include "LocalApi.h"
 #include "Strings.h"
 
 #include <Alert.h>
+#include <AppFileInfo.h>
 #include <Application.h>
+#include <Bitmap.h>
 #include <Button.h>
 #include <Clipboard.h>
+#include <Entry.h>
+#include <File.h>
+#include <FilePanel.h>
 #include <Font.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <ListItem.h>
 #include <ListView.h>
 #include <Messenger.h>
+#include <Notification.h>
 #include <OS.h>
+#include <Path.h>
 #include <Roster.h>
 #include <ScrollView.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <Window.h>
 
+#include <deque>
+#include <signal.h>
+#include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 
 namespace {
 
@@ -49,7 +71,19 @@ enum {
 	kMsgSsh = 'ssh_',
 	kMsgSelection = 'slct',
 	kMsgActionFailed = 'afal',
+	kMsgSendFile = 'sndf',     // the Send button
+	kMsgSendRefs = 'srfs',     // files for a device: dropped on it, or from the panel
+	kMsgPendingRefs = 'pndr',  // files given to the app, the device still to choose
+	kMsgCommandSend = 'csnd',  // RTailscale --send DEVICE FILE...
+	kMsgSendProgress = 'sprg',
+	kMsgSendDone = 'sdon',
 };
+
+// How long --send waits for the service to connect and the device to appear.
+const bigtime_t kCommandWait = 45000000;
+
+// The exit status of the program: 1 when a --send failed.
+int gExitStatus = 0;
 
 enum Action {
 	kActionConnect,
@@ -62,6 +96,76 @@ const rgb_color kGreen = { 52, 168, 83, 255 };
 const rgb_color kAmber = { 230, 160, 30, 255 };
 const rgb_color kGray = { 150, 150, 150, 255 };
 const rgb_color kRed = { 210, 70, 60, 255 };
+
+
+std::string
+Format(const char* format, ...) __attribute__((format(printf, 1, 2)));
+
+std::string
+Format(const char* format, ...)
+{
+	char text[1024];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(text, sizeof(text), format, args);
+	va_end(args);
+	return text;
+}
+
+
+std::string
+Leaf(const std::string& path)
+{
+	size_t slash = path.rfind('/');
+	return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+
+// The files among the refs of a message (folders cannot be sent), and those
+// of its "path" strings.
+std::vector<std::string>
+FilesOf(const BMessage* message)
+{
+	std::vector<std::string> paths;
+	entry_ref ref;
+	for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; i++) {
+		BEntry entry(&ref, true);
+		BPath path;
+		if (entry.IsFile() && entry.GetPath(&path) == B_OK)
+			paths.push_back(path.Path());
+	}
+	const char* path;
+	for (int32 i = 0; message->FindString("path", i, &path) == B_OK; i++) {
+		BEntry entry(path, true);
+		BPath resolved;
+		if (entry.IsFile() && entry.GetPath(&resolved) == B_OK)
+			paths.push_back(resolved.Path());
+	}
+	return paths;
+}
+
+
+void
+Notify(notification_type type, const std::string& text)
+{
+	BNotification notification(type);
+	notification.SetGroup("R Tailscale");
+	notification.SetTitle("Taildrop");
+	notification.SetContent(text.c_str());
+	// The program's own icon, from its resources: a packaged file has no
+	// icon attribute for the notification server to find.
+	app_info info;
+	if (be_app->GetAppInfo(&info) == B_OK) {
+		BFile file(&info.ref, B_READ_ONLY);
+		BAppFileInfo appInfo(&file);
+		BBitmap icon(BRect(0, 0, 31, 31), B_RGBA32);
+		if (appInfo.InitCheck() == B_OK
+			&& appInfo.GetIcon(&icon, B_LARGE_ICON) == B_OK) {
+			notification.SetIcon(&icon);
+		}
+	}
+	notification.Send();
+}
 
 
 bool
@@ -196,9 +300,54 @@ private:
 };
 
 
+// The device list. Files dragged over it select the device under them, and
+// dropped there they are sent to it.
+class PeerListView : public BListView {
+public:
+	PeerListView()
+		:
+		BListView("peers", B_SINGLE_SELECTION_LIST)
+	{
+	}
+
+	void MouseMoved(BPoint where, uint32 transit, const BMessage* drag) override
+	{
+		if (drag != NULL && drag->HasRef("refs") && transit != B_EXITED_VIEW
+			&& transit != B_OUTSIDE_VIEW) {
+			int32 index = IndexOf(where);
+			if (index >= 0 && index != CurrentSelection())
+				Select(index);
+		}
+		BListView::MouseMoved(where, transit, drag);
+	}
+
+	void MessageReceived(BMessage* message) override
+	{
+		if (message->WasDropped() && message->HasRef("refs")) {
+			int32 index = IndexOf(ConvertFromScreen(message->DropPoint()));
+			if (index >= 0)
+				Select(index);
+			BMessage send(*message);
+			send.what = kMsgSendRefs;
+			Window()->PostMessage(&send);
+			return;
+		}
+		BListView::MessageReceived(message);
+	}
+};
+
+
+struct SendJob {
+	std::string peerId;
+	std::string peerName;
+	std::vector<std::string> paths;
+	bool command = false; // from --send
+};
+
+
 class MainWindow : public BWindow {
 public:
-	MainWindow();
+	MainWindow(bool quitAfterCommand);
 	~MainWindow() override;
 
 	void MessageReceived(BMessage* message) override;
@@ -216,6 +365,20 @@ private:
 	void _Primary();
 	void _OpenSsh();
 
+	// Taildrop
+	static int32 _SendThread(void* data);
+	static void _SendProgress(void* cookie, off_t sent, off_t total);
+	const Peer* _FindPeer(const std::string& id) const;
+	void _SendFiles(const Peer& peer, const std::vector<std::string>& paths,
+		bool command = false);
+	void _StartNextSend();
+	void _SendDone(const BMessage* message);
+	void _OpenPanel();
+	void _UpdateSendButton();
+	void _CheckCommand();
+	void _CommandFailed(const std::string& text);
+	void _ShowTransfer(const std::string& text, bool error);
+
 	Dot* fDot;
 	BStringView* fState;
 	BStringView* fDetail;
@@ -229,6 +392,9 @@ private:
 	BButton* fSsh;
 	BButton* fCopyIp;
 	BButton* fSignOut;
+	BButton* fSend;
+	BStringView* fTransfer;
+	BFilePanel* fPanel;
 	BStringView* fProxy;
 	BStringView* fVersion;
 
@@ -242,6 +408,26 @@ private:
 	bigtime_t fStartedServiceAt;
 	sem_id fWake;           // released to make the poller run now
 	thread_id fPoller;
+
+	// Taildrop. One batch is sent at a time; the others wait.
+	std::vector<std::string> fPending;  // given to the app, no device chosen yet
+	std::deque<SendJob> fQueue;
+	bool fSending;
+	// RTailscale --send: the device and files, until the device is found.
+	std::string fCommandTarget;
+	std::vector<std::string> fCommandPaths;
+	bigtime_t fCommandSince;
+	bool fQuitAfterCommand; // the program was started for the --send
+
+	friend class App;
+};
+
+
+struct SendContext {
+	BMessenger target;
+	SendJob job;
+	size_t index;
+	bigtime_t lastProgress;
 };
 
 
@@ -257,13 +443,17 @@ struct ActionContext {
 };
 
 
-MainWindow::MainWindow()
+MainWindow::MainWindow(bool quitAfterCommand)
 	:
 	BWindow(BRect(0, 0, 10, 10), "R Tailscale", B_TITLED_WINDOW,
 		B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_QUIT_ON_WINDOW_CLOSE),
+	fPanel(NULL),
 	fOpenLinkWhenReady(false),
 	fAutoStarted(false),
-	fStartedServiceAt(0)
+	fStartedServiceAt(0),
+	fSending(false),
+	fCommandSince(0),
+	fQuitAfterCommand(quitAfterCommand)
 {
 	float em = be_plain_font->Size();
 
@@ -298,7 +488,7 @@ MainWindow::MainWindow()
 		.End();
 	fLoginBox->Hide();
 
-	fPeers = new BListView("peers", B_SINGLE_SELECTION_LIST);
+	fPeers = new PeerListView();
 	fPeers->SetSelectionMessage(new BMessage(kMsgSelection));
 	fPeers->SetInvocationMessage(new BMessage(kMsgCopyIp));
 	BScrollView* scroll = new BScrollView("scroll", fPeers, 0, false, true);
@@ -313,9 +503,16 @@ MainWindow::MainWindow()
 	fSsh = new BButton("ssh", T("SSH"), new BMessage(kMsgSsh));
 	fCopyIp = new BButton("copyIp", T("Copy IP"), new BMessage(kMsgCopyIp));
 	fSignOut = new BButton("signOut", T("Sign out"), new BMessage(kMsgSignOut));
+	fSend = new BButton("send", T("Send file…"), new BMessage(kMsgSendFile));
 	fSsh->SetEnabled(false);
 	fCopyIp->SetEnabled(false);
 	fSignOut->SetEnabled(false);
+	fSend->SetEnabled(false);
+
+	fTransfer = new BStringView("transfer", "");
+	fTransfer->SetTruncation(B_TRUNCATE_MIDDLE);
+	fTransfer->SetExplicitMinSize(BSize(em * 10, B_SIZE_UNSET));
+	fTransfer->Hide();
 
 	fProxy = new BStringView("proxy", T(kProxyNote));
 	BFont small(be_plain_font);
@@ -343,9 +540,11 @@ MainWindow::MainWindow()
 			.Add(fUser)
 			.Add(fSsh)
 			.Add(fCopyIp)
+			.Add(fSend)
 			.AddGlue()
 			.Add(fSignOut)
 		.End()
+		.Add(fTransfer)
 		.AddGroup(B_VERTICAL, 0)
 			.Add(fProxy)
 			.Add(fVersion)
@@ -367,6 +566,7 @@ MainWindow::~MainWindow()
 {
 	// Deleting the semaphore is also what ends the poller's wait.
 	delete_sem(fWake);
+	delete fPanel;
 }
 
 
@@ -490,6 +690,84 @@ MainWindow::MessageReceived(BMessage* message)
 			(new BAlert("R Tailscale", T("The Tailscale service did not answer."),
 				T("OK"), NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT))->Go(NULL);
 			break;
+
+		case kMsgSendFile: {
+			const Peer* peer = _SelectedPeer();
+			if (peer == NULL || !peer->CanReceiveFiles())
+				break;
+			if (!fPending.empty()) {
+				std::vector<std::string> paths;
+				paths.swap(fPending);
+				_SendFiles(*peer, paths);
+				_UpdateSendButton();
+			} else
+				_OpenPanel();
+			break;
+		}
+		case kMsgSendRefs: {
+			// From the file panel (for the device it was opened for) or
+			// dropped on a device in the list (now selected).
+			std::vector<std::string> paths = FilesOf(message);
+			const char* id;
+			const Peer* peer = message->FindString("peer", &id) == B_OK
+				? _FindPeer(id) : _SelectedPeer();
+			if (paths.empty())
+				break;
+			if (peer != NULL && peer->CanReceiveFiles()
+				&& fStatus.backend == "Running") {
+				_SendFiles(*peer, paths);
+			} else {
+				fPending = paths;
+				_UpdateSendButton();
+			}
+			break;
+		}
+		case B_SIMPLE_DATA:
+			// Dropped on the window, not on a device: for the selected one.
+			if (message->WasDropped() && message->HasRef("refs")) {
+				message->what = kMsgSendRefs;
+				PostMessage(message);
+			} else
+				BWindow::MessageReceived(message);
+			break;
+		case kMsgPendingRefs: {
+			std::vector<std::string> paths = FilesOf(message);
+			if (!paths.empty()) {
+				fPending = paths;
+				_UpdateSendButton();
+				Activate();
+			}
+			break;
+		}
+		case kMsgCommandSend: {
+			const char* device;
+			if (message->FindString("device", &device) != B_OK)
+				break;
+			std::vector<std::string> paths = FilesOf(message);
+			if (paths.empty()) {
+				_CommandFailed("no files to send");
+				break;
+			}
+			fCommandTarget = device;
+			fCommandPaths = paths;
+			fCommandSince = system_time();
+			_CheckCommand();
+			break;
+		}
+		case kMsgSendProgress: {
+			const char* name = message->GetString("name", "");
+			const char* peer = message->GetString("peer", "");
+			off_t sent = message->GetInt64("sent", 0);
+			off_t total = message->GetInt64("total", 0);
+			int percent = total > 0 ? (int)(sent * 100 / total) : 100;
+			_ShowTransfer(Format(T("Sending %s to %s… %d%%"), name, peer, percent),
+				false);
+			break;
+		}
+		case kMsgSendDone:
+			_SendDone(message);
+			break;
+
 		default:
 			BWindow::MessageReceived(message);
 	}
@@ -626,6 +904,7 @@ MainWindow::_Apply(const Status& status)
 	fVersion->SetText(status.version.c_str());
 	fProxy->SetText(T(status.tun ? kTunNote : kProxyNote));
 	_RebuildPeers(status);
+	_CheckCommand();
 }
 
 
@@ -684,6 +963,275 @@ MainWindow::_UpdateSelection()
 	fCopyIp->SetEnabled(peer != NULL && !peer->ip.empty());
 	fSsh->SetEnabled(peer != NULL && peer->online && !peer->ip.empty()
 		&& fStatus.backend == "Running");
+	_UpdateSendButton();
+}
+
+
+// #pragma mark - Taildrop
+
+
+const Peer*
+MainWindow::_FindPeer(const std::string& id) const
+{
+	for (const Peer& peer : fStatus.peers) {
+		if (peer.id == id)
+			return &peer;
+	}
+	return NULL;
+}
+
+
+void
+MainWindow::_UpdateSendButton()
+{
+	const Peer* peer = _SelectedPeer();
+	bool running = fStatus.backend == "Running";
+	fSend->SetEnabled(running && peer != NULL && peer->CanReceiveFiles());
+
+	if (fPending.empty())
+		fSend->SetLabel(T("Send file…"));
+	else
+		fSend->SetLabel(Format(T("Send %d file(s)"), (int)fPending.size()).c_str());
+
+	// Why a device that is there cannot be sent files.
+	const char* reason = NULL;
+	if (running && peer != NULL && peer->online && !peer->CanReceiveFiles()) {
+		switch (peer->taildrop) {
+			case kTaildropUnknown:
+				reason = T("This version of the Tailscale service cannot send files.");
+				break;
+			case kTaildropMissingCap:
+				reason = T("Taildrop is not enabled in this tailnet.");
+				break;
+			case kTaildropOtherUser:
+				reason = T("This device belongs to another user.");
+				break;
+			case kTaildropOffline:
+				break;
+			default:
+				reason = T("This device cannot receive files.");
+				break;
+		}
+	}
+	fSend->SetToolTip(reason != NULL ? reason
+		: running ? T("Drop files on a device to send them with Taildrop.") : NULL);
+
+	if (!fSending && fCommandTarget.empty()) {
+		if (!fPending.empty()) {
+			_ShowTransfer(Format(T("%d file(s) to send: choose a device and press Send."),
+				(int)fPending.size()), false);
+		} else if (reason != NULL)
+			_ShowTransfer(reason, false);
+	}
+}
+
+
+void
+MainWindow::_ShowTransfer(const std::string& text, bool error)
+{
+	if (error)
+		fTransfer->SetHighColor(kRed);
+	else
+		fTransfer->SetHighUIColor(B_PANEL_TEXT_COLOR);
+	fTransfer->SetText(text.c_str());
+	if (fTransfer->IsHidden(fTransfer))
+		fTransfer->Show();
+}
+
+
+void
+MainWindow::_OpenPanel()
+{
+	const Peer* peer = _SelectedPeer();
+	if (peer == NULL)
+		return;
+	if (fPanel == NULL) {
+		BMessenger target(this);
+		fPanel = new BFilePanel(B_OPEN_PANEL, &target, NULL, B_FILE_NODE, true);
+		fPanel->SetButtonLabel(B_DEFAULT_BUTTON, T("Send"));
+	}
+	BMessage message(kMsgSendRefs);
+	message.AddString("peer", peer->id.c_str());
+	fPanel->SetMessage(&message);
+	fPanel->Window()->SetTitle(Format(T("Send files to %s"), peer->name.c_str()).c_str());
+	fPanel->Show();
+}
+
+
+void
+MainWindow::_SendFiles(const Peer& peer, const std::vector<std::string>& paths,
+	bool command)
+{
+	SendJob job;
+	job.peerId = peer.id;
+	job.peerName = peer.name;
+	job.paths = paths;
+	job.command = command;
+	fQueue.push_back(job);
+	_StartNextSend();
+}
+
+
+void
+MainWindow::_StartNextSend()
+{
+	if (fSending || fQueue.empty())
+		return;
+	SendContext* context = new SendContext { BMessenger(this), fQueue.front(), 0, 0 };
+	fQueue.pop_front();
+	thread_id thread = spawn_thread(_SendThread, "taildrop send", B_NORMAL_PRIORITY,
+		context);
+	if (thread < 0) {
+		delete context;
+		return;
+	}
+	fSending = true;
+	resume_thread(thread);
+}
+
+
+void
+MainWindow::_SendProgress(void* cookie, off_t sent, off_t total)
+{
+	SendContext* context = (SendContext*)cookie;
+	bigtime_t now = system_time();
+	if (sent != 0 && sent != total && now - context->lastProgress < 250000)
+		return;
+	context->lastProgress = now;
+	BMessage message(kMsgSendProgress);
+	message.AddString("name", Leaf(context->job.paths[context->index]).c_str());
+	message.AddString("peer", context->job.peerName.c_str());
+	message.AddInt64("sent", sent);
+	message.AddInt64("total", total);
+	context->target.SendMessage(&message);
+}
+
+
+int32
+MainWindow::_SendThread(void* data)
+{
+	SendContext* context = (SendContext*)data;
+	const SendJob& job = context->job;
+	int32 sent = 0;
+	int32 failed = 0;
+	std::string error;
+	std::string failedName;
+	for (context->index = 0; context->index < job.paths.size(); context->index++) {
+		const std::string& path = job.paths[context->index];
+		std::string why;
+		if (localapi::SendFile(job.peerId, path, Leaf(path), _SendProgress,
+				context, why)) {
+			sent++;
+		} else {
+			failed++;
+			if (failedName.empty()) {
+				failedName = Leaf(path);
+				error = why;
+			}
+		}
+	}
+
+	BMessage message(kMsgSendDone);
+	message.AddString("peer", job.peerName.c_str());
+	message.AddString("name", job.paths.size() == 1 ? Leaf(job.paths[0]).c_str() : "");
+	message.AddInt32("sent", sent);
+	message.AddInt32("failed", failed);
+	message.AddString("failedName", failedName.c_str());
+	message.AddString("error", error.c_str());
+	message.AddBool("command", job.command);
+	context->target.SendMessage(&message);
+	delete context;
+	return 0;
+}
+
+
+void
+MainWindow::_SendDone(const BMessage* message)
+{
+	fSending = false;
+	const char* peer = message->GetString("peer", "");
+	const char* name = message->GetString("name", "");
+	int32 sent = message->GetInt32("sent", 0);
+	int32 failed = message->GetInt32("failed", 0);
+	bool command = message->GetBool("command", false);
+
+	std::string text;
+	if (failed == 0) {
+		text = sent == 1 && name[0] != '\0'
+			? Format(T("Sent %s to %s"), name, peer)
+			: Format(T("Sent %d files to %s"), (int)sent, peer);
+	} else {
+		text = Format(T("Could not send %s to %s: %s"),
+			message->GetString("failedName", ""), peer,
+			message->GetString("error", ""));
+	}
+	_ShowTransfer(text, failed > 0);
+
+	// Someone who started a long transfer may be elsewhere by now.
+	if (command || !IsActive())
+		Notify(failed > 0 ? B_ERROR_NOTIFICATION : B_INFORMATION_NOTIFICATION, text);
+
+	if (command) {
+		fprintf(failed > 0 ? stderr : stdout, "%s\n", text.c_str());
+		if (failed > 0)
+			gExitStatus = 1;
+		if (fQuitAfterCommand && fQueue.empty()) {
+			be_app->PostMessage(B_QUIT_REQUESTED);
+			return;
+		}
+	} else if (failed > 0 && IsActive()) {
+		(new BAlert("R Tailscale", text.c_str(), T("OK"), NULL, NULL,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT))->Go(NULL);
+	}
+	_StartNextSend();
+}
+
+
+// RTailscale --send DEVICE FILE...: once the device is there and can be sent
+// files. DEVICE matches a device's name, MagicDNS name, host name or address.
+void
+MainWindow::_CheckCommand()
+{
+	if (fCommandTarget.empty())
+		return;
+	const std::string& want = fCommandTarget;
+	if (fStatus.backend == "Running") {
+		for (const Peer& peer : fStatus.peers) {
+			std::string dns = peer.dnsName;
+			if (!dns.empty() && dns.back() == '.')
+				dns.pop_back();
+			std::string name = want;
+			if (!name.empty() && name.back() == '.')
+				name.pop_back();
+			bool match = strcasecmp(peer.name.c_str(), name.c_str()) == 0
+				|| strcasecmp(peer.hostName.c_str(), name.c_str()) == 0
+				|| strcasecmp(dns.c_str(), name.c_str()) == 0
+				|| peer.ip == name;
+			if (match && peer.CanReceiveFiles()) {
+				std::vector<std::string> paths;
+				paths.swap(fCommandPaths);
+				fCommandTarget.clear();
+				_SendFiles(peer, paths, true);
+				return;
+			}
+		}
+	}
+	if (system_time() - fCommandSince > kCommandWait)
+		_CommandFailed(Format(T("No device named %s can receive files."), want.c_str()));
+}
+
+
+void
+MainWindow::_CommandFailed(const std::string& text)
+{
+	fCommandTarget.clear();
+	fCommandPaths.clear();
+	fprintf(stderr, "%s\n", text.c_str());
+	gExitStatus = 1;
+	_ShowTransfer(text, true);
+	Notify(B_ERROR_NOTIFICATION, text);
+	if (fQuitAfterCommand && !fSending && fQueue.empty())
+		be_app->PostMessage(B_QUIT_REQUESTED);
 }
 
 
@@ -721,14 +1269,99 @@ class App : public BApplication {
 public:
 	App()
 		:
-		BApplication(kSignature)
+		BApplication(kSignature),
+		fWindow(NULL),
+		fCommand(false)
 	{
 	}
 
 	void ReadyToRun() override
 	{
-		(new MainWindow())->Show();
+		fWindow = new MainWindow(fCommand);
+		fWindow->Show();
+		for (BMessage* message : fEarly) {
+			fWindow->PostMessage(message);
+			delete message;
+		}
+		fEarly.clear();
 	}
+
+	// Argument paths are relative to the directory of the command that gave
+	// them, which for a second launch is not this team's.
+	void DispatchMessage(BMessage* message, BHandler* handler) override
+	{
+		if (message->what == B_ARGV_RECEIVED) {
+			const char* cwd;
+			fCwd = message->FindString("cwd", &cwd) == B_OK ? cwd : "";
+		}
+		BApplication::DispatchMessage(message, handler);
+	}
+
+	void ArgvReceived(int32 argc, char** argv) override
+	{
+		BMessage message(kMsgPendingRefs);
+		int32 first = 1;
+		if (argc > 1 && strcmp(argv[1], "--send") == 0) {
+			if (argc < 4) {
+				fprintf(stderr, "usage: RTailscale --send DEVICE FILE...\n");
+				gExitStatus = 2;
+				if (fWindow == NULL)
+					PostMessage(B_QUIT_REQUESTED);
+				return;
+			}
+			message.what = kMsgCommandSend;
+			message.AddString("device", argv[2]);
+			first = 3;
+			if (fWindow == NULL)
+				fCommand = true;
+		} else if (argc > 1 && (strcmp(argv[1], "--help") == 0
+				|| strcmp(argv[1], "-h") == 0)) {
+			printf("usage: RTailscale [FILE...]\n"
+				"       RTailscale --send DEVICE FILE...\n\n"
+				"With files, R Tailscale opens with them ready to be sent to the\n"
+				"device chosen in its window. --send sends them to DEVICE (a name,\n"
+				"MagicDNS name or tailnet IP) with Taildrop, and quits when done if it\n"
+				"was started for that; the exit status is 1 if a file was not sent.\n");
+			if (fWindow == NULL)
+				PostMessage(B_QUIT_REQUESTED);
+			return;
+		}
+		for (int32 i = first; i < argc; i++) {
+			std::string path = argv[i];
+			if (!path.empty() && path[0] != '/') {
+				std::string cwd = fCwd;
+				if (cwd.empty()) {
+					char buffer[B_PATH_NAME_LENGTH];
+					if (getcwd(buffer, sizeof(buffer)) != NULL)
+						cwd = buffer;
+				}
+				path = cwd + "/" + path;
+			}
+			message.AddString("path", path.c_str());
+		}
+		_Deliver(message);
+	}
+
+	void RefsReceived(BMessage* message) override
+	{
+		BMessage forward(*message);
+		forward.what = kMsgPendingRefs;
+		_Deliver(forward);
+	}
+
+private:
+	void _Deliver(const BMessage& message)
+	{
+		if (fWindow != NULL)
+			fWindow->PostMessage(const_cast<BMessage*>(&message));
+		else
+			fEarly.push_back(new BMessage(message));
+	}
+
+	MainWindow* fWindow;
+	bool fCommand;
+	std::string fCwd;
+	std::vector<BMessage*> fEarly;
 };
 
 } // namespace
@@ -737,7 +1370,10 @@ public:
 int
 main()
 {
+	// A send to a daemon that has closed the connection must fail, not end
+	// the program.
+	signal(SIGPIPE, SIG_IGN);
 	App app;
 	app.Run();
-	return 0;
+	return gExitStatus;
 }

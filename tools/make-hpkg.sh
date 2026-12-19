@@ -20,7 +20,8 @@
 #                                        Deskbar there only loads gcc2 add-ons)
 # The service scripts come from this checkout: packaging/tailscaled-service,
 # and for x86_gcc2 packaging/tailscaled-service-x86 and i386/scripts/run-native.sh
-# (installed as tailscale-haiku).
+# (installed as tailscale-haiku); and on every architecture
+# packaging/taildrop-receive, Taildrop's receiving end.
 #
 # Writes dist/renkuos_rtailscale-<version>-<revision>-<arch>.hpkg; the 32-bit
 # package is renkuos_rtailscale_x86, as R Tailscale there is built with the
@@ -88,6 +89,9 @@ mkdir -p "$stage/bin" "$stage/apps" "$stage/data/launch" "$stage/data/user_launc
 	"$stage/documentation/packages/$name"
 
 install -m 0755 "$dist/tailscale" "$dist/tailscaled" "$stage/bin/"
+install -m 0755 "$here/packaging/taildrop-receive" "$stage/bin/taildrop-receive"
+mkdir -p "$stage/data/rtailscale"
+install -m 0644 "$here/packaging/taildrop-icon.png" "$stage/data/rtailscale/taildrop-icon.png"
 if [ "$arch" = x86_gcc2 ]; then
 	install -m 0755 "$here/i386/scripts/run-native.sh" "$stage/bin/tailscale-haiku"
 	install -m 0755 "$here/packaging/tailscaled-service-x86" "$stage/bin/tailscaled-service"
@@ -136,14 +140,14 @@ cp "$here"/README*.md "$here/LICENSE" "$stage/documentation/packages/$name/"
 chmod 0644 "$stage/data/launch/tailscale" "$stage/data/user_launch/rtailscale-tray" \
 	"$stage/documentation/packages/$name"/*
 
-netdesc="tailscaled uses a TUN interface, so every application reaches the tailnet directly (IPv4) and MagicDNS names resolve system-wide; without the tunnel driver it falls back to userspace networking. A SOCKS5 proxy (127.0.0.1:1055) and an HTTP proxy (127.0.0.1:1056) are offered either way. It also includes the Tailscale SSH server, subnet routes and exit nodes"
+netdesc="tailscaled uses a TUN interface, so every application reaches the tailnet directly (IPv4) and MagicDNS names resolve system-wide; without the tunnel driver it falls back to userspace networking. A SOCKS5 proxy (127.0.0.1:1055) and an HTTP proxy (127.0.0.1:1056) are offered either way. It also includes the Tailscale SSH server, subnet routes, exit nodes and Taildrop"
 
 cat > "$stage/.PackageInfo" <<INFO
 name		$name
 version		$VERSION-$REVISION
 architecture	$arch
 summary		"Tailscale for RenkuOS: the daemon, the CLI, the R Tailscale window and a Deskbar tray icon"
-description	"An unofficial port of Tailscale $VERSION to RenkuOS/Haiku. $netdesc; the service is started at login, started again if it stops, and restarted when the network changes and the node does not follow; the tailscale command is the usual CLI; R Tailscale is a native window that shows the connection state and the devices in the tailnet, signs in and out, and opens ssh to a device; a Deskbar tray icon shows the state, this device's tailnet IP and name, and connects, disconnects, copies the IP and opens the admin console. Not affiliated with Tailscale Inc."
+description	"An unofficial port of Tailscale $VERSION to RenkuOS/Haiku. $netdesc; the service is started at login, started again if it stops, and restarted when the network changes and the node does not follow; the tailscale command is the usual CLI; R Tailscale is a native window that shows the connection state and the devices in the tailnet, signs in and out, opens ssh to a device and sends files to it with Taildrop (also by dropping them on a device, or with RTailscale --send); files sent to this device go into ~/Downloads, with a notification; a Deskbar tray icon shows the state, this device's tailnet IP and name, and connects, disconnects, copies the IP and opens the admin console. Not affiliated with Tailscale Inc."
 packager	"${PACKAGER:-RENKU <renku@localhost>}"
 vendor		"$vendor"
 copyrights {
@@ -162,6 +166,7 @@ provides {
 	cmd:tailscale = $VERSION
 	cmd:tailscaled = $VERSION
 	cmd:tailscaled_service = $VERSION
+	cmd:taildrop_receive = $VERSION
 	app:RTailscale = $VERSION
 	app:RTailscaleTray = $VERSION
 $extra_provides

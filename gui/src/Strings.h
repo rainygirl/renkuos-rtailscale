@@ -49,6 +49,26 @@ static const Translation kTranslations[] = {
 		"앱은 SOCKS5 127.0.0.1:1055 또는 HTTP 프록시 127.0.0.1:1056으로 tailnet에 접속합니다." },
 	{ "Every app reaches the tailnet directly, by address or by MagicDNS name.",
 		"모든 앱이 주소나 MagicDNS 이름으로 tailnet에 바로 접속합니다." },
+	// Taildrop
+	{ "Send file…", "파일 보내기…" },
+	{ "Send %d file(s)", "파일 %d개 보내기" },
+	{ "Send files to %s", "%s(으)로 파일 보내기" },
+	{ "Send", "보내기" },
+	{ "Sending %s to %s… %d%%", "%s → %s 보내는 중… %d%%" },
+	{ "Sent %s to %s", "%s → %s 보냈습니다" },
+	{ "Sent %d files to %s", "파일 %d개 → %s 보냈습니다" },
+	{ "Could not send %s to %s: %s", "%s → %s 보내지 못했습니다: %s" },
+	{ "%d file(s) to send: choose a device and press Send.",
+		"보낼 파일 %d개: 기기를 고른 뒤 보내기를 누르세요." },
+	{ "Drop files on a device to send them with Taildrop.",
+		"기기 위에 파일을 놓으면 Taildrop으로 보냅니다." },
+	{ "Taildrop is not enabled in this tailnet.", "이 tailnet에서는 Taildrop이 꺼져 있습니다." },
+	{ "This device belongs to another user.", "다른 사용자의 기기입니다." },
+	{ "This device cannot receive files.", "이 기기는 파일을 받을 수 없습니다." },
+	{ "This version of the Tailscale service cannot send files.",
+		"이 버전의 Tailscale 서비스는 파일을 보낼 수 없습니다." },
+	{ "No device named %s can receive files.", "파일을 받을 수 있는 %s 기기가 없습니다." },
+	{ "Files could not be sent", "파일을 보내지 못했습니다" },
 };
 
 

@@ -113,11 +113,12 @@ patched_copy github.com/pkg/sftp sftp "$here/deps/sftp-haiku.patch"
 # The minimal feature sets the 32-bit port ships, plus, for the daemon, what
 # a TUN interface needs: osrouter (addresses and routes) and dns (MagicDNS
 # through the system resolver); ssh (the Tailscale SSH server); and, for both,
-# subnet routes and exit nodes, advertised and used. featuretags is a host
-# program, so it runs for the build machine, not for Haiku.
+# subnet routes and exit nodes, advertised and used; and Taildrop (with the
+# PeerAPI it runs over), in the daemon and as "tailscale file". featuretags
+# is a host program, so it runs for the build machine, not for Haiku.
 routing=advertiseroutes,advertiseexitnode,useroutes,useexitnode
-daemon_tags=$(cd "$src" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus,osrouter,dns,ssh,$routing)
-cli_tags=$(cd "$src" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus,$routing)
+daemon_tags=$(cd "$src" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus,osrouter,dns,ssh,taildrop,$routing)
+cli_tags=$(cd "$src" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus,taildrop,$routing)
 
 # Without these the binaries report "<version>-dev<date>-t<commit>-dirty".
 commit=$(git -C "$src" rev-parse HEAD)

@@ -2,7 +2,7 @@
 NAME      = RTailscale
 CXX      ?= g++
 CXXFLAGS ?= -O2 -std=c++17 -Wall -Wno-multichar -Wno-unused-parameter
-LIBS      = -lbe -lnetwork
+LIBS      = -lbe -ltracker -lnetwork
 SOURCES   = $(wildcard src/*.cpp)
 OBJECTS   = $(SOURCES:.cpp=.o)
 APPS      = $(HOME)/config/non-packaged/apps

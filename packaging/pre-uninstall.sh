@@ -16,7 +16,9 @@
 #  - the supervisor: the pid in the lock of tailscaled-service (64-bit), the
 #    launcher.pid of tailscale-haiku (32-bit). Its trap stops the daemon;
 #  - the daemon itself, by the pid the 32-bit launcher writes, or any team
-#    running this package's tailscaled.
+#    running this package's tailscaled;
+#  - Taildrop's receiver, taildrop-receive (its launch job, the pid in its
+#    lock), and the "tailscale file get" it runs.
 # Everything gets SIGTERM first and SIGKILL after a few seconds, so this
 # returns within about 15 s whatever the daemon does. It never fails: a
 # failing script would only be reported, and the files go away regardless.
@@ -28,6 +30,8 @@ PATH=/bin:/boot/system/bin:$PATH
 here=$(CDPATH= cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd)
 bin=$here/bin
 job=x-vnd.rainygirl-tailscaled
+receive_job=x-vnd.rainygirl-taildrop-receive
+receive_lock=/tmp/taildrop-receive.lock
 state_dir=/boot/home/config/settings/tailscale
 lock=/tmp/tailscaled-service.lock
 
@@ -103,6 +107,7 @@ killed=0
 # The launch job: launch_daemon sends SIGTERM to its team, the supervisor.
 if command -v launch_roster >/dev/null 2>&1; then
 	launch_roster stop "$job" >/dev/null 2>&1
+	launch_roster stop "$receive_job" >/dev/null 2>&1
 fi
 
 # The 64-bit supervisor, tailscaled-service.
@@ -133,6 +138,16 @@ if [ "$bin" = /boot/system/bin ]; then
 		pids="$pids $t"
 	done
 fi
+
+receiver=$(cat "$receive_lock/pid" 2>/dev/null)
+if team_is "$receiver" taildrop-receive; then
+	kill -TERM "$receiver" 2>/dev/null
+	pids="$pids $receiver"
+fi
+for t in $(teams_running "$bin/tailscale --socket=$state_dir/tailscaled.sock file get"); do
+	kill -TERM "$t" 2>/dev/null
+	pids="$pids $t"
+done
 
 [ -n "$pids" ] || exit 0
 
@@ -173,10 +188,13 @@ if [ $killed = 1 ] && [ -x "$bin/tailscaled" ] \
 	cpid=$!
 	wait_gone 10 $cpid || kill -KILL $cpid 2>/dev/null
 fi
-# The supervisor's lock, if it was killed before its trap could remove it.
-owner=$(cat "$lock/pid" 2>/dev/null)
-if [ -d "$lock" ] && ! { is_pid "$owner" && kill -0 "$owner" 2>/dev/null; }; then
-	rm -rf "$lock"
-fi
+# The supervisor's and the receiver's locks, if they were killed before
+# their traps could remove them.
+for l in "$lock" "$receive_lock"; do
+	owner=$(cat "$l/pid" 2>/dev/null)
+	if [ -d "$l" ] && ! { is_pid "$owner" && kill -0 "$owner" 2>/dev/null; }; then
+		rm -rf "$l"
+	fi
+done
 note "stopped the Tailscale service"
 exit 0

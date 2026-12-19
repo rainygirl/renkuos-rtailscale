@@ -38,4 +38,4 @@ esac
 for source in src/*.cpp; do
 	$CXX $CXXFLAGS -c "$source" -o "$source.o"
 done
-$CXX -o RTailscale src/*.o $LINKFLAGS -lbe -lnetwork -Xlinker -soname=_APP_
+$CXX -o RTailscale src/*.o $LINKFLAGS -lbe -ltracker -lnetwork -Xlinker -soname=_APP_

@@ -1,0 +1,194 @@
+#!/bin/sh
+# taildrop-receive: the receiving end of Taildrop on RenkuOS.
+#
+# Files sent to this device with Taildrop wait in the daemon's inbox (under
+# ~/config/settings/tailscale/files) until something takes them out. This
+# does, as they arrive: each goes into ~/Downloads, under a numbered name
+# when the name is taken ("photo (1).jpg"), gets its MIME type, and is
+# announced with a notification; clicking the notification opens the file.
+#
+# Another folder: its path on the first line of
+# ~/config/settings/tailscale/taildrop-folder (a leading ~/ is the home
+# folder), or TS_TAILDROP_DIR. The folder is made when it is missing.
+#
+# Started by the package's launch job at boot and by its post-install script.
+# One copy runs at a time; a second one exits at once. It does not need the
+# service to be running: "tailscale file get --loop", which does the work,
+# waits for it and retries by itself, and is started again should it end.
+# SIGTERM or SIGINT stop both.
+#
+#   TS_STATE_DIR      default /boot/home/config/settings/tailscale
+#   TS_TAILDROP_DIR   the folder, over the settings file
+#   TS_LOCK_DIR       default /tmp/taildrop-receive.lock
+#   TS_RETRY          seconds before the CLI is started again (default 10)
+set -u
+
+PATH=/bin:/boot/system/bin:${PATH:-}
+export PATH
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+state_dir=${TS_STATE_DIR:-/boot/home/config/settings/tailscale}
+sock=$state_dir/tailscaled.sock
+log=$state_dir/taildrop.log
+cli=$here/tailscale
+[ -x "$cli" ] || cli=tailscale
+mkdir -p "$state_dir"
+
+note() { echo "taildrop-receive: $(date '+%Y-%m-%d %H:%M:%S') $*" >>"$log"; }
+
+folder() {
+	f=${TS_TAILDROP_DIR:-}
+	[ -n "$f" ] || f=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' "$state_dir/taildrop-folder" 2>/dev/null)
+	home=$(finddir B_USER_DIRECTORY 2>/dev/null) || home=
+	[ -n "$home" ] || home=/boot/home
+	case $f in
+		"~") f=$home ;;
+		"~/"*) f=$home/${f#"~/"} ;;
+	esac
+	[ -n "$f" ] || f=$home/Downloads
+	# The CLI prints the folder cleaned, as the paths below are matched.
+	while [ "${#f}" -gt 1 ] && [ "${f%/}" != "$f" ]; do
+		f=${f%/}
+	done
+	echo "$f"
+}
+
+# One copy at a time, as tailscaled-service does it: mkdir is atomic, the
+# directory holds the owner's pid, and an owner that is gone is replaced.
+lock=${TS_LOCK_DIR:-/tmp/taildrop-receive.lock}
+take_lock() {
+	mkdir "$lock" 2>/dev/null && { echo $$ >"$lock/pid"; return 0; }
+	owner=$(cat "$lock/pid" 2>/dev/null)
+	if [ -z "$owner" ]; then
+		sleep 1
+		owner=$(cat "$lock/pid" 2>/dev/null)
+	fi
+	if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+		return 1
+	fi
+	rm -rf "$lock"
+	mkdir "$lock" 2>/dev/null && { echo $$ >"$lock/pid"; return 0; }
+	return 1
+}
+take_lock || exit 0
+
+korean=0
+case $(locale -l 2>/dev/null) in
+	ko*) korean=1 ;;
+esac
+
+# The notification's icon: a picture file, as notify reads an application's
+# icon only from attributes, which packaged files do not have.
+icon=$here/../data/rtailscale/taildrop-icon.png
+[ -f "$icon" ] || icon=
+
+# "512 bytes", "2.0 KB", "3.4 MB": shell arithmetic only, as not every
+# image has awk.
+human_size() {
+	n=$1
+	if [ "$n" -lt 1024 ]; then
+		echo "$n bytes"
+		return
+	fi
+	set -- KB MB GB TB
+	d=1024
+	while [ $((n / d)) -ge 1024 ] && [ $# -gt 1 ]; do
+		d=$((d * 1024))
+		shift
+	done
+	echo "$((n / d)).$(((n % d) * 10 / d)) $1"
+}
+
+count=0
+announce() {   # announce PATH SIZE
+	count=$((count + 1))
+	name=${1##*/}
+	size=$(human_size "$2")
+	if [ $korean = 1 ]; then
+		text="$name ($size) 파일을 받았습니다."
+	else
+		text="Received $name ($size)."
+	fi
+	set -- --type information --group "R Tailscale" --title Taildrop \
+		--messageID "taildrop-$$-$count" --onClickFile "$1"
+	[ -n "$icon" ] && set -- "$@" --icon "$icon"
+	notify "$@" "$text" >/dev/null 2>&1 &
+}
+
+# "tailscale file get --verbose" prints, for each file it has moved,
+#   wrote NAME as DIR/TARGET (SIZE bytes)
+# where TARGET is NAME or a numbered variant of it, possibly behind a
+# "waiting for file..." that has no line end. Names never hold a "/", so
+# what follows the last " as DIR/" is TARGET and its size. The 32-bit CLI
+# also logs each connection it makes to the daemon; those lines are dropped.
+# Every other line is an error or progress; a line is logged once until
+# another one comes.
+last=
+handle() {   # handle LINE DIR
+	case $1 in
+	*"wrote "*" as $2/"*" bytes)")
+		rest=${1##*" as $2/"}
+		size=${rest##*" ("}
+		size=${size%" bytes)"}
+		target=$2/${rest%" ("*}
+		if [ -f "$target" ]; then
+			mimeset -f "$target" >/dev/null 2>&1
+			note "received $target ($size bytes)"
+			announce "$target" "$size"
+		fi
+		last=
+		;;
+	*"moved "*" files"|"waiting for file..."*|*"Haiku LocalAPI client: "*|"")
+		;;
+	*)
+		if [ "$1" != "$last" ]; then
+			last=$1
+			note "$1"
+		fi
+		;;
+	esac
+}
+
+fifo=/tmp/taildrop-receive.$$
+cli_pid=
+stopping=0
+cleanup() {
+	[ -n "$cli_pid" ] && kill -TERM "$cli_pid" 2>/dev/null
+	rm -f "$fifo"
+	[ "$(cat "$lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$lock"
+}
+trap 'stopping=1; cleanup; exit 0' INT TERM
+trap cleanup EXIT
+
+retry=${TS_RETRY:-10}
+note "started"
+while [ $stopping = 0 ]; do
+	if [ "$(wc -c <"$log" 2>/dev/null || echo 0)" -gt 1000000 ]; then
+		mv -f "$log" "$log.1"
+	fi
+	dir=$(folder)
+	mkdir -p "$dir" 2>/dev/null
+	if [ ! -d "$dir" ]; then
+		note "cannot use $dir as the Taildrop folder"
+		sleep "$retry"
+		continue
+	fi
+
+	rm -f "$fifo"
+	mkfifo "$fifo" || { sleep "$retry"; continue; }
+	# One P is plenty for this loop, and on 32-bit x86 a short-lived Go
+	# program is only reliable with it (see i386/scripts/run-native.sh).
+	GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1 "$cli" --socket="$sock" file get \
+		--loop --verbose --conflict=rename "$dir" >"$fifo" 2>&1 &
+	cli_pid=$!
+	while IFS= read -r line; do
+		handle "$line" "$dir"
+	done <"$fifo"
+	wait "$cli_pid" 2>/dev/null
+	status=$?
+	cli_pid=
+	rm -f "$fifo"
+	[ $stopping = 1 ] && break
+	note "tailscale file get exited with status $status; again in ${retry}s"
+	sleep "$retry"
+done

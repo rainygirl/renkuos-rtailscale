@@ -1256,6 +1256,25 @@ index 0000000..eb6ae07
 +	}
 +	logf("netns: bypass via %v removed (%d host routes)", b.gw, n)
 +}
+diff --git a/net/tsdial/tsdial.go b/net/tsdial/tsdial.go
+index ea2ddc6..e1d84c4 100644
+--- a/net/tsdial/tsdial.go
++++ b/net/tsdial/tsdial.go
+@@ -720,6 +720,14 @@ func (d *Dialer) PeerAPIHTTPClient() *http.Client {
+ 		t.DialContext = d.dialPeerAPI
+ 		// Do not use the environment proxy for PeerAPI.
+ 		t.Proxy = nil
++		if runtime.GOOS == "haiku" {
++			// A socket's read on Haiku can stay blocked in the kernel, and
++			// closing an idle connection then waits for that read while
++			// holding the transport's lock: every later PeerAPI request
++			// (a Taildrop send) hangs behind it. Without keep-alives no
++			// connection is left idle to be closed that way.
++			t.DisableKeepAlives = true
++		}
+ 		d.peerClient = &http.Client{Transport: t}
+ 	})
+ 	return d.peerClient
 diff --git a/paths/access_haiku.go b/paths/access_haiku.go
 new file mode 100644
 index 0000000..99a91ed

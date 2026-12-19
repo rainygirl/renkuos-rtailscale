@@ -14,11 +14,15 @@
 # it, or a daemon that already answers, makes it exit at once, so this can
 # never lead to two daemons.
 #
+# Taildrop's receiver (taildrop-receive) has a launch job of its own and is
+# started the same way.
+#
 # The tray icon's launch job is read at login, so the icon is put into the
 # Deskbar here as well, if a Deskbar is running (as the job would: not when
 # it was removed from its menu).
 
 job=x-vnd.rainygirl-tailscaled
+receive_job=x-vnd.rainygirl-taildrop-receive
 
 # A service still running here is the previous version's: on an update from
 # a revision without a pre-uninstall script nothing stopped it, and the old
@@ -45,11 +49,29 @@ start_direct() {
 	done
 }
 
+# Taildrop's receiver, the same way; a second copy exits at once.
+start_receiver() {
+	if command -v launch_roster >/dev/null 2>&1 \
+		&& launch_roster start "$receive_job" >/dev/null 2>&1; then
+		return
+	fi
+	for d in /boot/home/config/bin /boot/system/bin; do
+		if [ -x "$d/taildrop-receive" ]; then
+			"$d/taildrop-receive" </dev/null >/dev/null 2>&1 &
+			break
+		fi
+	done
+}
+
 # Whether a supervisor runs: tailscaled-service, or on 32-bit x86 the
 # launcher it becomes.
 service_runs() {
 	ps 2>/dev/null | grep -v -F grep \
 		| grep -q -e 'bin/tailscaled-service' -e 'bin/tailscale-haiku'
+}
+
+receiver_runs() {
+	ps 2>/dev/null | grep -v -F grep | grep -q -e 'bin/taildrop-receive'
 }
 
 if command -v launch_roster >/dev/null 2>&1 \
@@ -61,11 +83,13 @@ if command -v launch_roster >/dev/null 2>&1 \
 	(
 		sleep 5
 		service_runs || start_direct
+		receiver_runs || start_receiver
 	) </dev/null >/dev/null 2>&1 &
 	tray
 	exit 0
 fi
 
 start_direct
+start_receiver
 tray
 exit 0

@@ -249,10 +249,11 @@ fi
 # The same feature sets as the 64-bit build: for the daemon, what a TUN
 # interface needs (osrouter: addresses and routes; dns: MagicDNS through the
 # system resolver), the Tailscale SSH server, and subnet routes and exit
-# nodes, advertised and used.
+# nodes, advertised and used; and Taildrop (with the PeerAPI it runs over),
+# in the daemon and as "tailscale file".
 routing=advertiseroutes,advertiseexitnode,useroutes,useexitnode
-daemon_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus,osrouter,dns,ssh,$routing)
-cli_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus,$routing)
+daemon_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=netstack,outboundproxy,ipnbus,osrouter,dns,ssh,taildrop,$routing)
+cli_tags=$(cd "$repo_dir" && "$go" run ./cmd/featuretags --min --add=cli,ipnbus,taildrop,$routing)
 
 # Without these the binaries report "<version>-dev<date>-t<commit>-dirty".
 base_version=$(cat "$repo_dir/VERSION.txt")
